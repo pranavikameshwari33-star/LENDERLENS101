@@ -512,6 +512,14 @@ Stated plainly, because a risk tool that overstates itself is a risk in its own 
    coordinate across replicas, and it says so rather than pretending otherwise.
 10. **LenderLens is not affiliated with the Reserve Bank of India,** gives no financial advice, and
     cannot certify that any lender is safe.
+11. **Known issue: a website-only search does not use the RBI-recorded contact domain.** A search
+    for just `i2ifunding.com` comes back GRAY, although the RBI records that domain as the contact
+    e-mail domain of RNVP Technology Private Limited. The same domain does identify the record
+    when it arrives with a name, as an e-mail or website. The website check also stays
+    informational here and never upgrades the verdict.
+    Planned fix: let a website-only search match the record whose RBI-recorded e-mail domain is
+    that host, as an identifier. Excluded: free-mail domains, and any domain the RBI records for
+    more than one record.
 
 ---
 
