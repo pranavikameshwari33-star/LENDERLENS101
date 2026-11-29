@@ -64,6 +64,13 @@ export function investigationTrigger(result: VerificationResult): InvestigationT
     discovered: false,
   });
 
+  // The RBI reference data could not be read, so no check ran. An
+  // investigation ends by searching those same records, so it could not
+  // settle anything either; the GRAY result stands as it is.
+  if (result.registryUnavailableReason) {
+    return no("The RBI reference data could not be read, so there is nothing to investigate against.");
+  }
+
   // A published regulatory fact. Settled, and not the AI's business — whether
   // the user searched by name or by website.
   if (result.regulatory.status === "cancelled" || result.regulatory.status === "conflicting") {

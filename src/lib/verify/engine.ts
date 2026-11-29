@@ -29,6 +29,7 @@ import { assessRegulatory } from "./layers/regulatory";
 import { assessScamSignals } from "./layers/scam-signals";
 import { assessWebsite } from "./layers/website";
 import { resolveEntities } from "./matcher";
+import { registryUnavailableResult } from "./unavailable";
 import { bySeverity, type Signal } from "./signals";
 import { INPUT_KIND_LABELS, type ParsedInput } from "./input";
 import type { ModelFindings, VerificationResult } from "./types";
@@ -56,11 +57,15 @@ export async function verify(
   try {
     index = loadEntityIndex();
   } catch (error) {
-    throw new VerificationUnavailableError(
+    // Fail to GRAY, never to GREEN: an unreadable registry is reported as an
+    // explicit "not verified" result rather than as an error or, worse, as a
+    // lender missing from the RBI lists. See ./unavailable.ts.
+    const reason =
       error instanceof EntityIndexUnavailableError
         ? error.message
-        : "The RBI reference data could not be loaded.",
-    );
+        : "The RBI reference data could not be loaded.";
+    console.error("verification: RBI reference data unavailable:", reason);
+    return registryUnavailableResult(input, reason, startedAt);
   }
 
   // --- entity resolution ---------------------------------------------------
