@@ -262,20 +262,17 @@ describe("what the website check may do to a verdict", { skip: !isEntityIndexBui
     assert.deepEqual(run.banner, run.before);
   });
 
-  it("GRAY (an unknown site) + a CIN in no RBI record: an unverified claim, banner unchanged", async () => {
-    const run = await endToEnd({ website: "quick-loan-offers.in" }, `CIN ${UNKNOWN_CIN}`);
-    assert.equal(run.result.verdict, "gray");
-    assert.equal(run.siteIdentity.outcome, "unverified_claim");
-    assert.equal(run.siteIdentity.caution, false);
-    assert.deepEqual(run.banner, run.before);
-    assert.equal(run.banner.short, "HIGH RISK");
-  });
-
-  it("GRAY + a registered company's CIN: a caution, banner still HIGH RISK", async () => {
-    const run = await endToEnd({ website: "quick-loan-offers.in" }, `We are Bajaj Finance Limited, CIN ${BAJAJ_CIN}`);
-    assert.equal(run.siteIdentity.outcome, "other_rbi_record");
-    assert.equal(run.siteIdentity.caution, true);
-    assert.equal(run.banner.short, "HIGH RISK");
+  it("does not run for a website input: that site was already read to find its owner", async () => {
+    // A website input resolves its owner inside the verification itself
+    // (tests/website-owner.test.ts), so the follow-up check is not repeated.
+    const result = await verify(parseVerificationRequest({ website: "quick-loan-offers.in" }), {
+      skipWebsiteCheck: true,
+      readSite: async (hostname) => [
+        { url: `https://${hostname}/`, ok: true, title: null, text: `CIN ${UNKNOWN_CIN}`, failure: null },
+      ],
+    });
+    assert.ok(result.websiteOwner, "the owner check ran inside the verification");
+    assert.equal(siteIdentityTrigger(result).check, false);
   });
 
   for (const failure of ["TIMEOUT", "QUOTA_EXCEEDED", "KEY_REJECTED", "RATE_LIMITED", "REQUEST_FAILED"] as const) {

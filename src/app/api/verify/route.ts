@@ -4,8 +4,11 @@ import {
   checkRateLimit,
   clientIdentifier,
   rateLimitHeaders,
+  rateLimitScope,
+  SITE_READ_RATE_LIMIT,
   VERIFY_RATE_LIMIT,
 } from "@/lib/security/rate-limit";
+import { readOwnerPages } from "@/lib/website-owner/read";
 import { recordVerification } from "@/lib/audit/record";
 import { verify, VerificationUnavailableError } from "@/lib/verify/engine";
 import {
@@ -34,6 +37,8 @@ import {
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+/** A website input may read the site through AnySearch: at most ~20 s, plus the checks. */
+export const maxDuration = 60;
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -60,7 +65,7 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
   }
 
-  return handle(body, rateLimitHeaders(decision));
+  return handle(body, rateLimitHeaders(decision), clientIdentifier(request));
 }
 
 /** GET /api/verify?q=... — the same check, convenient for links and testing. */
@@ -84,10 +89,11 @@ export async function GET(request: Request): Promise<Response> {
       skipWebsiteCheck: params.get("skipWebsiteCheck") === "true",
     },
     rateLimitHeaders(decision),
+    clientIdentifier(request),
   );
 }
 
-async function handle(body: unknown, headers: Record<string, string>): Promise<Response> {
+async function handle(body: unknown, headers: Record<string, string>, client: string): Promise<Response> {
   const fields = readRequestFields(body);
 
   let parsed;
@@ -101,7 +107,19 @@ async function handle(body: unknown, headers: Record<string, string>): Promise<R
   }
 
   try {
-    const result = await verify(parsed, { skipWebsiteCheck: fields.skipWebsiteCheck });
+    // For a website input the engine may read the site through AnySearch.
+    // That has its own, tighter allowance; over it, the read is not made and
+    // the result is NOT VERIFIED rather than an error.
+    const result = await verify(parsed, {
+      skipWebsiteCheck: fields.skipWebsiteCheck,
+      readSite: async (hostname) => {
+        const allowance = checkRateLimit(rateLimitScope("site-read", client), SITE_READ_RATE_LIMIT);
+        if (!allowance.allowed) {
+          return [{ url: `https://${hostname}/`, ok: false, title: null, text: "", failure: "RATE_LIMITED" }];
+        }
+        return readOwnerPages(hostname);
+      },
+    });
 
     // The audit write runs after the response has been sent, so it never
     // delays or fails a verification. `after` keeps the function alive until

@@ -5,6 +5,7 @@ import {
   checkRateLimit,
   clientIdentifier,
   rateLimitHeaders,
+  rateLimitScope,
   type RateLimitOptions,
 } from "@/lib/security/rate-limit";
 import { isAnySearchConfigured } from "@/lib/site-identity/anysearch";
@@ -74,7 +75,7 @@ function respond(body: SiteIdentityResponse, headers: Record<string, string>): R
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const decision = checkRateLimit(clientIdentifier(request), SITE_IDENTITY_RATE_LIMIT);
+  const decision = checkRateLimit(rateLimitScope("site-identity", clientIdentifier(request)), SITE_IDENTITY_RATE_LIMIT);
   const headers = rateLimitHeaders(decision);
 
   if (!decision.allowed) {

@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import type { SiteIdentityResult } from "@/lib/site-identity/types";
 import { resolveHeadline } from "@/lib/verify/headline";
+import { WebsiteOwnerPanel } from "./website-owner-panel";
 import {
   SIGNAL_CATEGORY_LABELS,
   type Signal,
@@ -108,7 +109,8 @@ export function VerificationReport({
       </Panel>
 
       {/* 4. Does this website belong to the lender it claims? ------------- */}
-      {link ? (
+      {result.websiteOwner ? <WebsiteOwnerPanel owner={result.websiteOwner} /> : null}
+      {link && !result.websiteOwner ? (
         <Panel className="px-5 py-4">
           <p className="eyebrow">
             This website

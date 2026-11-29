@@ -52,8 +52,10 @@ export async function recordVerification(result: VerificationResult): Promise<vo
 
       // Identity is reduced to a digest before it reaches the database.
       lender_name_digest: result.query.companyName ? digest(result.query.companyName) : null,
-      matched_entity_id: result.regulatory.primary?.entity.id ?? null,
-      matched_entity_source: result.regulatory.primary?.entity.source ?? null,
+      // For a website input the record is the website's owner, when one was found.
+      matched_entity_id: result.regulatory.primary?.entity.id ?? result.websiteOwner?.owner?.id ?? null,
+      matched_entity_source:
+        result.regulatory.primary?.entity.source ?? result.websiteOwner?.owner?.id.split(":")[0] ?? null,
 
       model_version: result.model.version,
       model_score: result.model.bestScore,

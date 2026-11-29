@@ -63,10 +63,12 @@ describe("reading CINs and names out of a page", () => {
     assert.deepEqual(findCins(`${OTHER_CIN} ${RECORD.cin} ${OTHER_CIN}`), [OTHER_CIN, RECORD.cin]);
   });
 
-  it("matches the registered name exactly, ignoring only case and punctuation", () => {
+  it("matches the registered name exactly, ignoring case and punctuation, with Pvt = Private and Ltd = Limited", () => {
     assert.equal(showsName("© 2026 EXAMPLE FINANCE LIMITED. All rights reserved.", RECORD.name), true);
     assert.equal(showsName("Example  Finance\nLimited, Mumbai", RECORD.name), true);
-    assert.equal(showsName("Example Finance Ltd", RECORD.name), false, "Ltd is not Limited");
+    assert.equal(showsName("Example Finance Ltd.", RECORD.name), true, "Ltd is Limited");
+    assert.equal(showsName("Example Finance Pvt. Ltd.", "Example Finance Private Limited"), true, "Pvt is Private");
+    assert.equal(showsName("Example Finance", RECORD.name), false, "the legal form is part of the name");
     assert.equal(showsName("Example Finance Limited Partners", "Example Finance Limited Partners"), true);
     assert.equal(showsName("Big Example Finance Limitedness", RECORD.name), false, "whole words only");
   });
@@ -157,7 +159,7 @@ describe("comparing the site with the matched RBI record", () => {
   });
 
   it("reports a name that is not printed exactly as registered", () => {
-    const result = evaluate([page(`Example Finance Ltd · CIN ${RECORD.cin}`)]);
+    const result = evaluate([page(`Example Finance · CIN ${RECORD.cin}`)]);
     assert.equal(result.showsRecordName, false);
     assert.match(result.findings.at(-1)!, /does not appear, exactly as registered/);
   });

@@ -8,16 +8,17 @@
  *   - does the site print that record's registered name?
  *
  * A CIN is compared character for character after removing separators and
- * case. A name is compared after the same normalisation the RBI index uses
- * (case, punctuation, "&" -> "AND"), as a whole run of words: "Bajaj Finance
- * Limited" is found in "... Bajaj Finance Limited, Pune ...", and is NOT found
- * as "Bajaj Finance Ltd". Nothing here is fuzzy.
+ * case. A name is compared as a whole run of words, ignoring case and
+ * punctuation, with "&" read as "AND", "Pvt" as "Private" and "Ltd" as
+ * "Limited": "Bajaj Finance Limited" is found in "... Bajaj Finance Ltd., Pune",
+ * and is NOT found as "Bajaj Finance". Nothing here is fuzzy.
  *
  * The RBI's cancelled list publishes no CINs, so a CIN cannot be traced to it.
  * Every CIN this module can resolve belongs to a currently registered record.
  */
 
-import { normalizeCin, normalizeName, domainsRelated, normalizeHostname } from "../normalize";
+import { normalizeCin, domainsRelated, normalizeHostname } from "../normalize";
+import { canonicalName } from "../website-owner/lookups";
 import type {
   CinSighting,
   SiteIdentityOutcome,
@@ -86,11 +87,15 @@ export function findCins(text: string): string[] {
   return found;
 }
 
-/** Whether the text contains the registered name as a whole run of words. */
+/**
+ * Whether the text contains the registered name as a whole run of words,
+ * ignoring case and punctuation and reading "Pvt" as "Private" and "Ltd" as
+ * "Limited" (the same rule the website-owner check uses).
+ */
 export function showsName(text: string, registeredName: string): boolean {
-  const name = normalizeName(registeredName);
+  const name = canonicalName(registeredName);
   if (name.length === 0) return false;
-  return ` ${normalizeName(text)} `.includes(` ${name} `);
+  return ` ${canonicalName(text)} `.includes(` ${name} `);
 }
 
 // ---------------------------------------------------------------------------

@@ -14,12 +14,15 @@
  *
  * Two further rules:
  *
- *   - GRAY is never shown as "INSUFFICIENT EVIDENCE". A person is told HIGH
- *     RISK, because "LenderLens could not establish who these people are" and
- *     "do not send them money" are the same advice.
+ *   - GRAY is shown as NOT VERIFIED: LenderLens could not establish who the
+ *     lender is (or could not read what it needed to). It is never shown as
+ *     HIGH RISK, which is a finding, nor as LOW RISK.
  *   - While the website check is in flight, a GREEN is not shown yet, because
  *     it is the only verdict that check can still change. Every other verdict
  *     is final and is shown at once.
+ *
+ * For a website input, the website's owner has already been worked out inside
+ * the verification (website-owner/), so its verdict arrives final.
  *
  * Pure. No React, no server import: every branch below is a unit test.
  */
@@ -30,7 +33,7 @@ import { VERDICT_SHORT, type Verdict, type VerificationResult } from "./types";
 export interface ResolvedHeadline {
   /** Which palette the banner is painted in. Reuses `VERDICT_STYLES`. */
   readonly tone: Verdict;
-  /** The words in the banner. Never "INSUFFICIENT EVIDENCE". */
+  /** The words in the banner. GRAY is "NOT VERIFIED". */
   readonly short: string;
   /** One line saying what was, or was not, established. */
   readonly line: string;
@@ -45,8 +48,6 @@ export interface HeadlineOptions {
   readonly checking?: boolean;
 }
 
-export const HIGH_RISK_LABEL = VERDICT_SHORT.red;
-
 /**
  * What to print at the top of the report.
  *
@@ -58,18 +59,6 @@ export function resolveHeadline(
   site: SiteIdentityResult | null,
   options: HeadlineOptions = {},
 ): ResolvedHeadline {
-  if (result.verdict === "gray") {
-    return {
-      tone: "red",
-      short: HIGH_RISK_LABEL,
-      line: "LenderLens could not positively verify this lender.",
-      detail:
-        `${result.summary} An unverified lender is treated as high risk: that is a statement ` +
-        "about what could be established, not an accusation against this lender.",
-      source: "verification",
-    };
-  }
-
   if (result.verdict === "green") {
     if (options.checking) {
       return {

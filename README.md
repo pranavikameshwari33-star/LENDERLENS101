@@ -433,7 +433,7 @@ Copy `.env.example` to `.env.local`. Nothing in `.env.example` is a real secret.
 | `DATABASE_URL` | optional | **server only** | `postgres://user[:password]@host:5432/db`. Only for the durable store, the model registry and the audit log. Verification works without it. With no password in the URL, `PGPASSWORD` is used. `server-only` makes a client import a build error. **Never commit the password.** |
 | `RATE_LIMIT_PEPPER` | recommended | server | ≥16 chars. Without it a random per-process value is used and `/api/health` says so. Also peppers the lender-name digest in the audit log. **Never commit it.** |
 | `WHOIS_API_KEY` | optional | server | Enables the domain-age signal. Absent, the signal reports itself unavailable and everything else is unaffected. |
-| `ANYSEARCH_API_KEY` | optional | **server only** | Enables the website check: after a verification, up to three pages of the lender's site are fetched through AnySearch (`POST /v1/extract`) and compared, without any model, with the matched RBI record's CIN and registered name. It can confirm a match or add caution, never raise a verdict; a failure or timeout changes nothing. No `NEXT_PUBLIC_` variant. **Never commit it.** |
+| `ANYSEARCH_API_KEY` | optional | **server only** | Lets LenderLens read a lender's website through AnySearch (`POST /v1/extract`), with no AI model. **Website input** (no name or CIN): when the domain is not an RBI-recorded e-mail domain, the home page and up to four About / Privacy / Terms / Contact / Grievance pages are read, and the CINs and exact registered names on them decide the owner. Without the key, or when the read fails, the result is NOT VERIFIED. **Name or CIN input**: up to three pages are compared with the matched record; this can confirm a match or lower GREEN, never raise a verdict. No `NEXT_PUBLIC_` variant. **Never commit it.** |
 | `WHOIS_API_PROVIDER` | optional | server | Defaults to `whoisxmlapi`. |
 
 ---
@@ -512,14 +512,13 @@ Stated plainly, because a risk tool that overstates itself is a risk in its own 
    coordinate across replicas, and it says so rather than pretending otherwise.
 10. **LenderLens is not affiliated with the Reserve Bank of India,** gives no financial advice, and
     cannot certify that any lender is safe.
-11. **Known issue: a website-only search does not use the RBI-recorded contact domain.** A search
-    for just `i2ifunding.com` comes back GRAY, although the RBI records that domain as the contact
-    e-mail domain of RNVP Technology Private Limited. The same domain does identify the record
-    when it arrives with a name, as an e-mail or website. The website check also stays
-    informational here and never upgrades the verdict.
-    Planned fix: let a website-only search match the record whose RBI-recorded e-mail domain is
-    that host, as an identifier. Excluded: free-mail domains, and any domain the RBI records for
-    more than one record.
+11. **A website input can only catch impersonation of a lender that has a domain on file.** For a
+    website with no name or CIN, LenderLens names the site's owner from its own pages and
+    checks that the RBI records no other domain for it. 5,742 of the 8,561 registered NBFCs gave
+    the RBI only a free-mail address. A site that copies the name and CIN of one of those comes
+    out LOW RISK, because nothing in the RBI data says where that company lives on the web.
+12. **Banks are recorded under their new `.bank.in` domains.** A bank site still served from its
+    old domain, if it names the bank, is reported as a possible impersonation.
 
 ---
 
