@@ -8,11 +8,11 @@ import {
   extractHostname,
   type DisclosureKey,
 } from "@/lib/verify/input";
-import { investigationTrigger } from "@/lib/investigate/trigger";
-import type { InvestigationResult } from "@/lib/investigate/types";
+import { siteIdentityTrigger, type SiteIdentityTrigger } from "@/lib/site-identity/trigger";
+import type { SiteIdentityResult } from "@/lib/site-identity/types";
 import type { VerificationResult } from "@/lib/verify/types";
 
-import { InvestigationPanel } from "./investigation-panel";
+import { SiteIdentityPanel } from "./site-identity-panel";
 import { VerificationReport } from "./verification-report";
 import { VerificationSequence } from "./verification-sequence";
 import { Callout } from "./ui";
@@ -33,7 +33,7 @@ import { Callout } from "./ui";
  * sent to the server as a fact instead of being re-derived there by a regular
  * expression that will eventually read "A.C. Fincom Pvt Ltd" as a domain. They
  * converge immediately: both run the same verification and the same
- * investigation, and there is one result panel, not two.
+ * website check, and there is one result panel, not two.
  *
  * Marketing copy is never rendered beside a result: `children` is the
  * homepage's supporting text, and it is shown only while the page is idle.
@@ -108,11 +108,11 @@ export function VerifyForm({ examples = [], children }: VerifyFormProps) {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<VerificationResult | null>(null);
 
-  // The fallback investigation. It runs only when the RBI lookup could not
-  // resolve the domain, and it never blocks or alters the result above it.
-  const [investigating, setInvestigating] = useState(false);
-  const [investigation, setInvestigation] = useState<InvestigationResult | null>(null);
-  const [investigationNote, setInvestigationNote] = useState<string | null>(null);
+  // The website check. It runs after the verification and can only confirm it
+  // or add caution; a failure leaves the result exactly as it is.
+  const [checking, setChecking] = useState(false);
+  const [siteIdentity, setSiteIdentity] = useState<SiteIdentityResult | null>(null);
+  const [siteNote, setSiteNote] = useState<string | null>(null);
 
   const resultsRef = useRef<HTMLDivElement>(null);
   const websiteRef = useRef<HTMLInputElement>(null);
@@ -148,56 +148,52 @@ export function VerifyForm({ examples = [], children }: VerifyFormProps) {
   );
 
   /**
-   * The second request, made only for a domain the RBI data could not settle.
+   * The second request: read the lender's website and compare it with the
+   * matched RBI record.
    *
    * Everything here fails quietly. The verification is already on the screen
-   * and is the authoritative part of the answer; an investigation that cannot
-   * run must leave it exactly as it is.
+   * and is the authoritative part of the answer.
    */
-  const investigate = useCallback(
-    async (verification: VerificationResult, domain: string, inputType: "COMPANY" | "WEBSITE") => {
-      setInvestigating(true);
-      setInvestigation(null);
-      setInvestigationNote(null);
+  const checkWebsite = useCallback(async (trigger: SiteIdentityTrigger) => {
+    setChecking(true);
+    setSiteIdentity(null);
+    setSiteNote(null);
 
-      try {
-        const response = await fetch("/api/investigate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            domain,
-            companyName: verification.query.companyName ?? undefined,
-            inputType,
-            originalInput: verification.query.companyName ?? domain,
-          }),
-        });
+    try {
+      const response = await fetch("/api/site-identity", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          domain: trigger.hostname,
+          recordId: trigger.recordId,
+          discovered: trigger.discovered,
+        }),
+      });
 
-        const body: unknown = await response.json();
-        const payload =
-          typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+      const body: unknown = await response.json();
+      const payload =
+        typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
 
-        if (response.ok && payload.available === true && payload.investigation) {
-          setInvestigation(payload.investigation as InvestigationResult);
-        } else if (typeof payload.reason === "string") {
-          setInvestigationNote(payload.reason);
-        }
-      } catch {
-        // Nothing to say: the checks above stand on their own.
-      } finally {
-        setInvestigating(false);
+      if (response.ok && payload.available === true && payload.siteIdentity) {
+        setSiteIdentity(payload.siteIdentity as SiteIdentityResult);
+      } else if (typeof payload.reason === "string") {
+        setSiteNote(payload.reason);
       }
-    },
-    [],
-  );
+    } catch {
+      // Nothing to say: the checks above stand on their own.
+    } finally {
+      setChecking(false);
+    }
+  }, []);
 
   const run = useCallback(
-    async (payload: Record<string, unknown>, inputType: "COMPANY" | "WEBSITE") => {
+    async (payload: Record<string, unknown>) => {
     setPending(true);
     setError(null);
     setResult(null);
-    setInvestigation(null);
-    setInvestigationNote(null);
-    setInvestigating(false);
+    setSiteIdentity(null);
+    setSiteNote(null);
+    setChecking(false);
 
     try {
       const response = await fetch("/api/verify", {
@@ -222,13 +218,12 @@ export function VerifyForm({ examples = [], children }: VerifyFormProps) {
       setResult(verification);
       requestAnimationFrame(() => resultsRef.current?.focus());
 
-      // The deterministic answer comes first, always. Gemini is asked only
-      // about what it could not resolve — and about the domain the trigger
-      // chose, which for a company-name search may be a website the RBI itself
-      // publishes for the matched record rather than one the user typed.
-      const trigger = investigationTrigger(verification);
-      if (trigger.investigate && trigger.hostname) {
-        void investigate(verification, trigger.hostname, inputType);
+      // The deterministic answer comes first, always. The website check
+      // follows, on the site the trigger chose: the one the user typed or, for
+      // a company search, one the RBI record itself points to.
+      const trigger = siteIdentityTrigger(verification);
+      if (trigger.check && trigger.hostname) {
+        void checkWebsite(trigger);
       }
     } catch {
       setError("We could not reach LenderLens. Check your connection and try again.");
@@ -236,7 +231,7 @@ export function VerifyForm({ examples = [], children }: VerifyFormProps) {
       setPending(false);
     }
   },
-    [investigate],
+    [checkWebsite],
   );
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -275,11 +270,7 @@ export function VerifyForm({ examples = [], children }: VerifyFormProps) {
         ),
         disclosures,
         disclosuresAnswered: behaviourAnswered,
-      },
-      // The interface knows which bar was used, so it says so rather than
-      // leaving the server to guess from the shape of the text.
-      site.length === 0 && name.length > 0 ? "COMPANY" : "WEBSITE",
-    );
+      });
   }
 
   function applyExample(payload: Record<string, unknown>) {
@@ -309,20 +300,15 @@ export function VerifyForm({ examples = [], children }: VerifyFormProps) {
     setShowTerms(Object.keys(exampleTerms).length > 0);
     setShowBehaviour(Object.values(nextDisclosures).some(Boolean));
 
-    void run(
-      { ...payload, disclosuresAnswered: true },
-      readString("website").length === 0 && readString("companyName").length > 0
-        ? "COMPANY"
-        : "WEBSITE",
-    );
+    void run({ ...payload, disclosuresAnswered: true });
   }
 
   function reset() {
     setResult(null);
     setError(null);
-    setInvestigation(null);
-    setInvestigationNote(null);
-    setInvestigating(false);
+    setSiteIdentity(null);
+    setSiteNote(null);
+    setChecking(false);
     requestAnimationFrame(() => companyRef.current?.focus());
   }
 
@@ -550,28 +536,29 @@ export function VerifyForm({ examples = [], children }: VerifyFormProps) {
           <>
             <VerificationReport
               result={result}
-              investigation={investigation}
-              investigating={investigating}
+              siteIdentity={siteIdentity}
+              checking={checking}
             />
 
-            {investigating ? (
+            {checking ? (
               <div className="mt-4 rounded-lg border border-[var(--border)] bg-[var(--surface-1)] px-5 py-4">
                 <p className="text-[0.875rem] font-medium text-[var(--text-primary)]">
-                  Investigating this website…
+                  Reading the lender&apos;s website…
                 </p>
                 <p className="mt-1 text-[0.8125rem] leading-relaxed text-[var(--text-secondary)]">
-                  It is not in the RBI data LenderLens holds, so LenderLens is reading the site,
-                  looking for the company behind it and checking what official sources say. This
-                  takes a few seconds.
+                  LenderLens is checking whether the website shows the same CIN and registered name
+                  as the RBI record. This takes a few seconds.
                 </p>
               </div>
             ) : null}
 
-            {investigation ? <InvestigationPanel investigation={investigation} /> : null}
+            {siteIdentity ? (
+              <SiteIdentityPanel siteIdentity={siteIdentity} verdict={result.verdict} />
+            ) : null}
 
-            {!investigating && !investigation && investigationNote ? (
+            {!checking && !siteIdentity && siteNote ? (
               <p className="mt-4 px-1 text-[0.8125rem] leading-relaxed text-[var(--text-muted)]">
-                {investigationNote}
+                {siteNote}
               </p>
             ) : null}
 

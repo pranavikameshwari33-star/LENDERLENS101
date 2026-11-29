@@ -9,7 +9,7 @@
  * is GRAY with the reason stated plainly.
  *
  * `registryUnavailableReason` carries the honest internal cause, so the UI and
- * the investigation trigger can tell this apart from an ordinary GRAY. How the
+ * the website-check trigger can tell this apart from an ordinary GRAY. How the
  * headline presents a GRAY to the user is decided in headline.ts, not here.
  */
 import { INPUT_KIND_LABELS, type ParsedInput } from "./input";

@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import type { InvestigationResult, ResolvedIdentity } from "@/lib/investigate/types";
+import type { SiteIdentityResult } from "@/lib/site-identity/types";
 import { resolveHeadline } from "@/lib/verify/headline";
 import {
   SIGNAL_CATEGORY_LABELS,
@@ -40,31 +40,29 @@ import {
  * percentage in front of someone who is about to send money would be read as
  * exactly that.
  *
- * The banner is NOT `result.verdictShort`. The verification runs first and
- * hands the cases it cannot settle to the investigation, so whenever an
- * investigation ran it is the later and better informed of the two engines and
- * its deterministic risk is the headline. `resolveHeadline` holds that rule and
- * nothing else on the page changes: every verification reason, layer and signal
- * below is still the verification's own. See `verify/headline.ts`.
+ * The banner is NOT always `result.verdictShort`. GRAY is shown as HIGH RISK,
+ * and the website check may lower a GREEN to CAUTION, never raise anything.
+ * `resolveHeadline` holds those rules and nothing else on the page changes:
+ * every reason, layer and signal below is the verification's own. See
+ * `verify/headline.ts`.
  */
 
 export function VerificationReport({
   result,
-  investigation = null,
-  investigating = false,
+  siteIdentity = null,
+  checking = false,
 }: {
   result: VerificationResult;
-  /** The investigation, once it has answered. Null until then. */
-  investigation?: InvestigationResult | null;
-  /** True while the investigation request is still in flight. */
-  investigating?: boolean;
+  /** The website check, once it has answered. Null until then. */
+  siteIdentity?: SiteIdentityResult | null;
+  /** True while the website check is still in flight. */
+  checking?: boolean;
 }) {
-  const headline = resolveHeadline(result, investigation?.risk ?? null, { investigating });
+  const headline = resolveHeadline(result, siteIdentity, { checking });
   const style = VERDICT_STYLES[headline.tone];
   const subject = result.query.hostname ?? result.query.companyName ?? result.query.raw;
   const primary = result.regulatory.primary;
   const link = websiteLink(result);
-  const facts = investigation ? twoFactLines(investigation) : null;
 
   return (
     <div className="space-y-4">
@@ -91,29 +89,7 @@ export function VerificationReport({
           </p>
         </div>
 
-        {/* Why — the two facts when an investigation established them, the
-            verification's own reasons when it did not. */}
-        {facts ? (
-          <div className="border-t border-[var(--border)] px-5 py-4 sm:px-6">
-            <p className="eyebrow">Why</p>
-            <dl className="mt-2.5 space-y-3">
-              {facts.map((fact) => (
-                <div key={fact.question}>
-                  <dt className="text-[0.8125rem] font-medium text-[var(--text-primary)]">
-                    {fact.question}
-                  </dt>
-                  <dd className="mt-0.5 text-[0.875rem] leading-relaxed text-[var(--text-secondary)]">
-                    {fact.answer}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-            <p className="mt-3 text-xs leading-relaxed text-[var(--text-muted)]">
-              The RBI lists alone could not settle this one, so LenderLens investigated. The full
-              evidence, and every source it was read from, is below.
-            </p>
-          </div>
-        ) : result.reasons.length > 0 ? (
+        {result.reasons.length > 0 ? (
           <div className="border-t border-[var(--border)] px-5 py-4 sm:px-6">
             <p className="eyebrow">Why</p>
             <ul className="mt-2.5 space-y-2">
@@ -135,7 +111,7 @@ export function VerificationReport({
       {link ? (
         <Panel className="px-5 py-4">
           <p className="eyebrow">
-            {facts ? "This website, in the RBI’s own lists" : "This website"}
+            This website
           </p>
           <p className="mt-1.5 text-[0.875rem] leading-relaxed text-[var(--text-primary)]">
             {link}
@@ -217,73 +193,6 @@ export function VerificationReport({
       </p>
     </div>
   );
-}
-
-// ---------------------------------------------------------------------------
-// The two facts, in the banner
-// ---------------------------------------------------------------------------
-
-/**
- * The evidence the risk was actually computed from, in two lines.
- *
- * Deliberately the two questions `investigate/risk.ts` asks separately, in the
- * order it asks them, because they are separately true or false: who operates
- * this website, and what the RBI holds on that company. The full version of
- * both — every match, every source, every page read — is in the investigation
- * panel below; this is the short form, next to the verdict it produced.
- */
-const CONFIDENCE_WORDS: Record<ResolvedIdentity["confidence"], string> = {
-  high: "High",
-  medium: "Medium",
-  low: "Low",
-  none: "Not established",
-};
-
-/** The RBI standing in the same word the risk engine reasons over. */
-const STANDING_WORDS: Record<string, string> = {
-  registered: "Registered",
-  bank: "Registered (bank)",
-  cancelled: "Cancelled",
-  cancellation_record: "Cancelled",
-};
-
-function twoFactLines(
-  investigation: InvestigationResult,
-): readonly { question: string; answer: string }[] {
-  const { identity, regulatory } = investigation.evidenceBundle;
-
-  const identityParts: string[] = [];
-  if (identity.brandName) identityParts.push(`Brand: ${identity.brandName}`);
-  identityParts.push(
-    identity.legalEntityName
-      ? `Legal entity: ${identity.legalEntityName}`
-      : "Legal entity: none could be tied to this website",
-  );
-  identityParts.push(`Identity confidence: ${CONFIDENCE_WORDS[identity.confidence]}`);
-  if (identity.basis) identityParts.push(`Basis: ${identity.basis}`);
-
-  const identified = regulatory.matches.find((match) => match.identified) ?? null;
-  const regulatoryParts: string[] = [];
-  if (regulatory.lookupName === null) {
-    regulatoryParts.push("RBI match: not searched — no company name to look up");
-  } else {
-    regulatoryParts.push(
-      identified
-        ? `RBI match: Identified (${identified.name})`
-        : regulatory.matches.length > 0
-          ? "RBI match: similarly named records only — a similar name is not the same company"
-          : "RBI match: none",
-    );
-    if (regulatory.entityType) regulatoryParts.push(`Entity type: ${regulatory.entityType}`);
-    if (identified) {
-      regulatoryParts.push(`Status: ${STANDING_WORDS[regulatory.standing ?? ""] ?? identified.standingLabel}`);
-    }
-  }
-
-  return [
-    { question: "Who operates this website?", answer: identityParts.join(" · ") },
-    { question: "Is that entity regulated?", answer: regulatoryParts.join(" · ") },
-  ];
 }
 
 // ---------------------------------------------------------------------------

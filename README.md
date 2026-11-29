@@ -327,7 +327,7 @@ at every threshold, with the shipped one marked.
 | --- | --- |
 | **Service-role key** | Server-only, guarded by the `server-only` package so importing it from a client component is a build error. It never reaches the browser. |
 | **SSRF** | The website check resolves the hostname first and refuses any private, loopback, link-local, CGNAT or multicast address — `http://169.254.169.254/` included. One request, 6 s timeout, 512 KB cap, no crawling, no redirect chasing to private space. |
-| **Rate limiting** | `/api/verify` 20/min, `/api/search` 60/min, keyed on `SHA-256(pepper ‖ client identifier)` truncated to 128 bits. |
+| **Rate limiting** | `/api/verify` 20/min, `/api/search` 60/min, `/api/site-identity` 6/min, keyed on `SHA-256(pepper ‖ client identifier)` truncated to 128 bits. |
 | **No raw IP is ever stored** | Not in memory beyond the hash, not in logs, not in the database. The pepper is a server-side secret without which the hash of a v4 address would be trivially reversible by enumeration. |
 | **Audit privacy** | `verification_event` records layer verdicts, signal ids, model score and duration. No IP, no e-mail, no website, no loan amounts, no free text. The lender's name is stored only as a peppered digest. |
 | **RLS** | Enabled on every table with no policies. Every read goes through the service role, server-side; the anon key can read nothing. |
@@ -433,6 +433,7 @@ Copy `.env.example` to `.env.local`. Nothing in `.env.example` is a real secret.
 | `DATABASE_URL` | optional | **server only** | `postgres://user[:password]@host:5432/db`. Only for the durable store, the model registry and the audit log. Verification works without it. With no password in the URL, `PGPASSWORD` is used. `server-only` makes a client import a build error. **Never commit the password.** |
 | `RATE_LIMIT_PEPPER` | recommended | server | ≥16 chars. Without it a random per-process value is used and `/api/health` says so. Also peppers the lender-name digest in the audit log. **Never commit it.** |
 | `WHOIS_API_KEY` | optional | server | Enables the domain-age signal. Absent, the signal reports itself unavailable and everything else is unaffected. |
+| `ANYSEARCH_API_KEY` | optional | **server only** | Enables the website check: after a verification, up to three pages of the lender's site are fetched through AnySearch (`POST /v1/extract`) and compared, without any model, with the matched RBI record's CIN and registered name. It can confirm a match or add caution, never raise a verdict; a failure or timeout changes nothing. No `NEXT_PUBLIC_` variant. **Never commit it.** |
 | `WHOIS_API_PROVIDER` | optional | server | Defaults to `whoisxmlapi`. |
 
 ---
@@ -561,7 +562,7 @@ src/app/
   page.tsx                            home + the check
   technical/                          model, metrics, cost analysis
   record/[id]/                        one RBI record, permanently linkable
-  api/verify · api/search · api/model · api/health
+  api/verify · api/search · api/site-identity · api/model · api/health
 ```
 
 ---

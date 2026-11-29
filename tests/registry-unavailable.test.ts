@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { investigationTrigger } from "../src/lib/investigate/trigger.ts";
+import { siteIdentityTrigger } from "../src/lib/site-identity/trigger.ts";
 import { isEntityIndexBuilt, resetEntityIndexCache } from "../src/lib/index/store.ts";
 import { verify } from "../src/lib/verify/engine.ts";
 import { resolveHeadline } from "../src/lib/verify/headline.ts";
@@ -68,8 +68,8 @@ describe("when the RBI reference data cannot be read", () => {
       const headline = resolveHeadline(result, null);
       assert.notEqual(headline.tone, "green");
 
-      // And the AI investigation is not started against records it cannot read.
-      assert.equal(investigationTrigger(result).investigate, false);
+      // And the website check is not started against records it cannot read.
+      assert.equal(siteIdentityTrigger(result).check, false);
     });
   }
 });

@@ -2,151 +2,130 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { resolveHeadline } from "../src/lib/verify/headline.ts";
-import { assessRisk, unresolvedRisk } from "../src/lib/investigate/risk.ts";
-import type { VerificationResult } from "../src/lib/verify/types.ts";
+import type { SiteIdentityOutcome, SiteIdentityResult, SiteIdentityStatus } from "../src/lib/site-identity/types.ts";
+import type { Verdict, VerificationResult } from "../src/lib/verify/types.ts";
 
 /**
- * Which engine gets the banner.
- *
- * The bug these tests exist to prevent: the deterministic verification says
- * gray, the investigation it then triggers says LOW RISK, and the page keeps
- * printing INSUFFICIENT EVIDENCE because it is reading the first engine's
- * field. The rule is that whenever an investigation answered, its risk is the
- * headline — and that INSUFFICIENT EVIDENCE is never shown to a user at all.
+ * What the banner says, and the one thing the website check may do to it:
+ * lower a GREEN to CAUTION. It never raises a verdict, and a failed check
+ * changes nothing.
  */
 
-function verification(overrides: {
-  verdict?: VerificationResult["verdict"];
-  verdictShort?: string;
-}): VerificationResult {
-  const verdict = overrides.verdict ?? "gray";
+const SHORT: Record<Verdict, string> = {
+  green: "LOW RISK",
+  amber: "CAUTION",
+  red: "HIGH RISK",
+  gray: "INSUFFICIENT EVIDENCE",
+};
+
+function verification(verdict: Verdict): VerificationResult {
   return {
-    query: { raw: "liquiloans.com", hostname: "liquiloans.com", companyName: null },
+    query: { raw: "example.com", hostname: "example.com", companyName: null },
     verdict,
-    verdictShort:
-      overrides.verdictShort ??
-      ({
-        green: "LOW RISK",
-        amber: "CAUTION",
-        red: "HIGH RISK",
-        gray: "INSUFFICIENT EVIDENCE",
-      }[verdict] as string),
-    headline: "LenderLens could not verify this website from the available evidence",
-    summary: "There is not enough evidence to reach a reliable conclusion.",
-    reasons: ["LenderLens could not gather enough evidence to reach a conclusion."],
+    verdictShort: SHORT[verdict],
+    headline: "The verification's own headline",
+    summary: "The verification's own summary.",
+    reasons: [],
   } as unknown as VerificationResult;
 }
 
-const VERIFIED_LENDER = assessRisk({
-  aiCompleted: true,
-  legalEntityName: "NDX P2P Private Limited",
-  identityConfidence: "high",
-  regulatoryIdentified: true,
-  regulatoryStanding: "registered",
-  domainTied: true,
-  conflicts: 0,
-});
+function site(outcome: SiteIdentityOutcome, status: SiteIdentityStatus = "COMPLETED"): SiteIdentityResult {
+  const caution = status === "COMPLETED" && (outcome === "contradicts" || outcome === "other_rbi_record");
+  return {
+    status,
+    hostname: "example.com",
+    discovered: false,
+    record: { id: "registered_nbfc:1", name: "Example Finance Limited", cin: "U65910MH2001PLC123456" },
+    pages: [],
+    cins: [],
+    showsRecordName: false,
+    outcome: status === "COMPLETED" ? outcome : "not_run",
+    caution,
+    findings: caution ? ["The website shows CIN X, but never U65910MH2001PLC123456."] : [],
+    checkedAt: "2026-11-29T00:00:00.000Z",
+  };
+}
 
-const SIMILAR_NAMES_ONLY = assessRisk({
-  aiCompleted: true,
-  legalEntityName: "Innofin Solutions Private Limited",
-  identityConfidence: "high",
-  regulatoryIdentified: false,
-  regulatoryStanding: null,
-  domainTied: true,
-  conflicts: 0,
-});
+const ALL_OUTCOMES: SiteIdentityOutcome[] = [
+  "confirms",
+  "contradicts",
+  "other_rbi_record",
+  "record_lists_this_site",
+  "unverified_claim",
+  "no_cin",
+];
 
 describe("the banner the user reads", () => {
-  it("shows the investigation's LOW RISK over the verification's gray verdict", () => {
-    const headline = resolveHeadline(verification({}), VERIFIED_LENDER);
-
-    assert.equal(headline.short, "LOW RISK");
-    assert.equal(headline.tone, "green");
-    assert.equal(headline.source, "investigation");
-    assert.equal(headline.detail, VERIFIED_LENDER.reason);
+  it("shows the verification's own verdict when no website check ran", () => {
+    for (const verdict of ["green", "amber", "red"] as const) {
+      const headline = resolveHeadline(verification(verdict), null);
+      assert.equal(headline.tone, verdict);
+      assert.equal(headline.short, SHORT[verdict]);
+      assert.equal(headline.source, "verification");
+    }
   });
 
-  it("shows HIGH RISK when the investigation could not confirm the registration", () => {
-    const headline = resolveHeadline(verification({}), SIMILAR_NAMES_ONLY);
-
-    assert.equal(headline.short, "HIGH RISK");
+  it("never shows INSUFFICIENT EVIDENCE: GRAY is HIGH RISK", () => {
+    const headline = resolveHeadline(verification("gray"), null);
     assert.equal(headline.tone, "red");
-    assert.equal(headline.source, "investigation");
-  });
-
-  it("shows HIGH RISK when the investigation itself failed", () => {
-    const headline = resolveHeadline(
-      verification({}),
-      unresolvedRisk("The investigation could not be completed."),
-    );
-
     assert.equal(headline.short, "HIGH RISK");
-    assert.equal(headline.source, "investigation");
+    assert.doesNotMatch(headline.short, /INSUFFICIENT/);
   });
 
-  it("never shows INSUFFICIENT EVIDENCE, investigation or no investigation", () => {
-    for (const risk of [null, VERIFIED_LENDER, SIMILAR_NAMES_ONLY]) {
-      for (const investigating of [true, false]) {
-        const headline = resolveHeadline(verification({}), risk, { investigating });
-        assert.notEqual(headline.short, "INSUFFICIENT EVIDENCE");
+  it("lowers GREEN to CAUTION when the website contradicts the record", () => {
+    for (const outcome of ["contradicts", "other_rbi_record"] as const) {
+      const headline = resolveHeadline(verification("green"), site(outcome));
+      assert.equal(headline.tone, "amber");
+      assert.equal(headline.short, "CAUTION");
+      assert.equal(headline.source, "website_check");
+      assert.match(headline.detail, /never U65910MH2001PLC123456/);
+    }
+  });
+
+  it("keeps GREEN when the website confirms it, or says nothing either way", () => {
+    for (const outcome of ["confirms", "no_cin", "unverified_claim", "record_lists_this_site"] as const) {
+      const headline = resolveHeadline(verification("green"), site(outcome));
+      assert.equal(headline.tone, "green", outcome);
+      assert.equal(headline.short, "LOW RISK", outcome);
+    }
+  });
+
+  it("never raises a verdict, whatever the website shows", () => {
+    const rank: Record<Verdict, number> = { red: 0, gray: 0, amber: 1, green: 2 };
+    for (const verdict of ["amber", "red", "gray"] as const) {
+      const before = resolveHeadline(verification(verdict), null);
+      for (const outcome of ALL_OUTCOMES) {
+        const after = resolveHeadline(verification(verdict), site(outcome));
+        assert.deepEqual(after, before, `${verdict} + ${outcome} must leave the banner as it was`);
+        assert.ok(rank[after.tone] <= rank[verdict === "gray" ? "red" : verdict]);
       }
     }
   });
 
-  it("settles on exactly one of the two risk states once nothing is in flight", () => {
-    for (const risk of [null, VERIFIED_LENDER, SIMILAR_NAMES_ONLY]) {
-      const headline = resolveHeadline(verification({}), risk, { investigating: false });
-      assert.ok(headline.short === "LOW RISK" || headline.short === "HIGH RISK");
+  it("changes nothing when the website check failed or timed out", () => {
+    for (const status of ["TIMEOUT", "QUOTA_EXCEEDED", "KEY_REJECTED", "RATE_LIMITED", "EXTRACT_FAILED", "REQUEST_FAILED", "NOT_CONFIGURED"] as const) {
+      for (const verdict of ["green", "amber", "red", "gray"] as const) {
+        assert.deepEqual(
+          resolveHeadline(verification(verdict), site("contradicts", status)),
+          resolveHeadline(verification(verdict), null),
+          `${status} on ${verdict}`,
+        );
+      }
     }
   });
 
-  it("reports an unresolved verification as HIGH RISK before any investigation answers", () => {
-    const headline = resolveHeadline(verification({}), null);
+  it("holds GREEN back while the website check is in flight, and only GREEN", () => {
+    const pending = resolveHeadline(verification("green"), null, { checking: true });
+    assert.equal(pending.tone, "gray");
+    assert.match(pending.short, /CHECKING/);
+    assert.notEqual(pending.short, "LOW RISK");
 
-    assert.equal(headline.short, "HIGH RISK");
-    assert.equal(headline.source, "verification");
-  });
-
-  it("shows neither risk state while the investigation is in flight", () => {
-    // The risk has not been decided yet. Printing either answer here states a
-    // conclusion LenderLens has not reached, and is then replaced by the real
-    // one, which reads as the product changing its mind.
-    const headline = resolveHeadline(verification({}), null, { investigating: true });
-
-    assert.match(headline.short, /^INVESTIGATING/);
-    assert.notEqual(headline.short, "HIGH RISK");
-    assert.notEqual(headline.short, "LOW RISK");
-    assert.match(headline.line, /investigating this lender/i);
-  });
-
-  it("shows INVESTIGATING in flight whatever the deterministic verdict was", () => {
-    // The trigger also investigates verdicts that are not gray, so the wait
-    // state cannot be a special case of the gray branch.
-    for (const verdict of ["green", "amber", "red", "gray"] as const) {
-      const headline = resolveHeadline(verification({ verdict }), null, { investigating: true });
-      assert.match(headline.short, /^INVESTIGATING/);
-    }
-  });
-
-  it("replaces INVESTIGATING with the investigation's own risk once it answers", () => {
-    const pendingHeadline = resolveHeadline(verification({}), null, { investigating: true });
-    const answered = resolveHeadline(verification({}), VERIFIED_LENDER, { investigating: false });
-
-    assert.match(pendingHeadline.short, /^INVESTIGATING/);
-    assert.equal(answered.short, "LOW RISK");
-    assert.equal(answered.source, "investigation");
-  });
-
-  it("leaves a settled deterministic verdict exactly as the verification wrote it", () => {
-    for (const verdict of ["green", "amber", "red"] as const) {
-      const result = verification({ verdict });
-      const headline = resolveHeadline(result, null);
-
-      assert.equal(headline.short, result.verdictShort);
-      assert.equal(headline.tone, verdict);
-      assert.equal(headline.detail, result.summary);
-      assert.equal(headline.source, "verification");
+    for (const verdict of ["amber", "red", "gray"] as const) {
+      assert.deepEqual(
+        resolveHeadline(verification(verdict), null, { checking: true }),
+        resolveHeadline(verification(verdict), null),
+        `${verdict} is final and shown at once`,
+      );
     }
   });
 });
