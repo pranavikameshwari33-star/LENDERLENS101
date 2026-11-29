@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 
 import {
   checkRateLimit,
@@ -103,8 +103,12 @@ async function handle(body: unknown, headers: Record<string, string>): Promise<R
   try {
     const result = await verify(parsed, { skipWebsiteCheck: fields.skipWebsiteCheck });
 
-    // Fire-and-forget: an audit write must never delay or fail a verification.
-    void recordVerification(result);
+    // The audit write runs after the response has been sent, so it never
+    // delays or fails a verification. `after` keeps the function alive until
+    // it finishes; a bare un-awaited promise could be frozen mid-write on a
+    // serverless platform and the row silently lost. recordVerification
+    // swallows its own errors.
+    after(() => recordVerification(result));
 
     return NextResponse.json(result, {
       headers: { ...headers, "Cache-Control": "no-store" },
