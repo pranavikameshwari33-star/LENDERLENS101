@@ -4,7 +4,7 @@
  * The snapshot is produced by `npm run fetch:banks` and committed, so that a
  * build never depends on the RBI web site being reachable. This module is the
  * only place that reads it, and — like `rbi-sheets.ts` — it is shared by the
- * Supabase importer and the local index builder so the two cannot disagree.
+ * database importer and the local index builder so the two cannot disagree.
  */
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";

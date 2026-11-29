@@ -40,17 +40,11 @@ create extension if not exists pg_trgm;
 
 -- =============================================================================
 -- 1. PRIVILEGES
+-- (Supabase-only `service_role` grants removed for plain PostgreSQL: the
+-- tables are owned by, and accessed as, the DATABASE_URL user.)
 -- =============================================================================
-grant usage on schema public to service_role;
 
-grant all privileges on table public.registered_nbfc   to service_role;
-grant all privileges on table public.registered_arc    to service_role;
-grant all privileges on table public.cancelled_company to service_role;
-grant all privileges on table public.cancelled_record  to service_role;
 
--- Future tables created by the migration owner inherit the same grant.
-alter default privileges in schema public
-    grant all privileges on tables to service_role;
 
 -- =============================================================================
 -- 2. PROVENANCE + MATCHING COLUMNS
@@ -215,7 +209,6 @@ create index if not exists import_runs_started_at_idx
     on public.import_runs (started_at desc);
 
 alter table public.import_runs enable row level security;
-grant all privileges on table public.import_runs to service_role;
 
 -- Reference values lifted from "Sheet3" of the registered workbook.
 -- Kept for display / documentation only. It is deliberately NOT used to
@@ -238,7 +231,6 @@ create unique index if not exists rbi_reference_value_source_key
     on public.rbi_reference_value (source_file, source_sheet, source_row_number, source_column);
 
 alter table public.rbi_reference_value enable row level security;
-grant all privileges on table public.rbi_reference_value to service_role;
 
 -- =============================================================================
 -- 6. FUZZY NAME SEARCH RPCs
@@ -421,10 +413,6 @@ begin
 end;
 $fn$;
 
-grant execute on function public.search_registered_nbfc_by_name(text, text, real, integer)   to service_role;
-grant execute on function public.search_registered_arc_by_name(text, text, real, integer)    to service_role;
-grant execute on function public.search_cancelled_company_by_name(text, text, real, integer) to service_role;
-grant execute on function public.search_cancelled_record_by_name(text, text, real, integer)  to service_role;
 
 -- =============================================================================
 -- 7. SCHEMA VERSION MARKER
@@ -437,7 +425,6 @@ create table if not exists public.schema_migrations (
 );
 
 alter table public.schema_migrations enable row level security;
-grant all privileges on table public.schema_migrations to service_role;
 
 insert into public.schema_migrations (version) values ('0001_baseline_schema')
     on conflict (version) do nothing;

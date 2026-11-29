@@ -24,31 +24,34 @@ export function loadLocalEnv(projectRoot: string = process.cwd()): void {
   loaded = true;
 }
 
-export interface SupabaseCredentials {
-  readonly url: string;
-  readonly serviceRoleKey: string;
-}
-
 /**
- * Read the Supabase credentials, failing with an actionable message rather
- * than a stack trace when they are absent.
+ * Read DATABASE_URL, failing with an actionable message rather than a stack
+ * trace when it is absent. The password may be omitted from the URL, in which
+ * case postgres.js reads PGPASSWORD (or a pgpass file) exactly as psql does.
  */
-export function requireSupabaseCredentials(): SupabaseCredentials {
+export function requireDatabaseUrl(): string {
   loadLocalEnv();
 
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-
-  const missing: string[] = [];
-  if (!url) missing.push("NEXT_PUBLIC_SUPABASE_URL");
-  if (!serviceRoleKey) missing.push("SUPABASE_SERVICE_ROLE_KEY");
-
-  if (missing.length > 0 || !url || !serviceRoleKey) {
+  const url = process.env.DATABASE_URL?.trim();
+  if (!url) {
     throw new Error(
-      `Missing required environment variable(s): ${missing.join(", ")}. ` +
-        "Add them to .env.local (see .env.example).",
+      "Missing required environment variable: DATABASE_URL. " +
+        "Add it to .env.local (see .env.example).",
     );
   }
 
-  return { url, serviceRoleKey };
+  return url;
+}
+
+/**
+ * Where the scripts are connected, for log lines — host, port and database
+ * only. Never the user's password, and never the raw URL.
+ */
+export function describeDatabaseUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host}${parsed.pathname}`;
+  } catch {
+    return "(unparseable DATABASE_URL)";
+  }
 }

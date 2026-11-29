@@ -1,5 +1,5 @@
 /**
- * Publish the trained model's metadata and metrics to Supabase.
+ * Publish the trained model's metadata and metrics to PostgreSQL (DATABASE_URL).
  *
  *   npm run ml:publish
  *
@@ -16,9 +16,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-import { createClient } from "@supabase/supabase-js";
-
-import { requireSupabaseCredentials } from "./lib/script-env.ts";
+import { openScriptDb } from "./lib/script-db.ts";
+import { describeDatabaseUrl, requireDatabaseUrl } from "./lib/script-env.ts";
+import { describeDbError, insertJsonRows, sqlState } from "../src/lib/db/sql.ts";
 
 const METRICS_PATH = path.join(process.cwd(), "ml", "artifacts", "metrics.json");
 
@@ -57,70 +57,69 @@ async function main(): Promise<void> {
   }
 
   const metrics = JSON.parse(readFileSync(METRICS_PATH, "utf8")) as Metrics;
-  const { url, serviceRoleKey } = requireSupabaseCredentials();
-  const client = createClient(url, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
+  const sql = openScriptDb();
 
   console.log("LenderLens :: publishing model metadata");
+  console.log(`  database  ${describeDatabaseUrl(requireDatabaseUrl())}`);
   console.log(`  model     ${metrics.modelVersion}`);
   console.log(`  algorithm ${metrics.algorithm}`);
   console.log(`  trained   ${metrics.trainedAt}`);
   console.log(`  test      precision ${metrics.test.precision.toFixed(4)}  recall ${metrics.test.recall.toFixed(4)}`);
 
-  // Only one model is active at a time; stand the previous one down first.
-  const standDown = await client
-    .from("ml_model")
-    .update({ is_active: false })
-    .eq("is_active", true)
-    .select("id");
+  const row = {
+    model_version: metrics.modelVersion,
+    algorithm: metrics.algorithm,
+    task: "entity_identity_resolution",
+    trained_at: metrics.trainedAt,
+    feature_count: metrics.dataset.features,
+    feature_names: metrics.dataset.featureNames,
+    threshold: metrics.threshold.value,
+    train_pairs: metrics.dataset.splits.train.pairs,
+    validation_pairs: metrics.dataset.splits.validation.pairs,
+    test_pairs: metrics.dataset.splits.test.pairs,
+    test_precision: metrics.test.precision,
+    test_recall: metrics.test.recall,
+    test_f1: metrics.test.f1,
+    test_accuracy: metrics.test.accuracy,
+    test_roc_auc: metrics.test.roc_auc ?? null,
+    test_pr_auc: metrics.test.pr_auc ?? null,
+    test_true_positives: metrics.test.true_positives,
+    test_true_negatives: metrics.test.true_negatives,
+    test_false_positives: metrics.test.false_positives,
+    test_false_negatives: metrics.test.false_negatives,
+    metrics,
+    cost_model: metrics.costModel,
+    is_active: true,
+    published_at: new Date().toISOString(),
+  };
 
-  if (standDown.error) {
-    throw new Error(`Could not deactivate the previous model: ${standDown.error.message}`);
-  }
-  if ((standDown.data?.length ?? 0) > 0) {
-    console.log(`  deactivated ${standDown.data?.length} previously active model(s)`);
-  }
+  try {
+    // Only one model is active at a time (a partial unique index enforces it).
+    // Standing the previous one down and publishing the new one happen in one
+    // transaction, so a failed publish never leaves the registry with none.
+    const deactivated = await sql.begin(async (tx) => {
+      const standDown = await tx`update public.ml_model set is_active = false where is_active`;
+      await insertJsonRows(tx, "public.ml_model", [row], {
+        onConflict: ["model_version", "trained_at"],
+      });
+      return standDown.count;
+    });
 
-  const { error } = await client.from("ml_model").upsert(
-    {
-      model_version: metrics.modelVersion,
-      algorithm: metrics.algorithm,
-      task: "entity_identity_resolution",
-      trained_at: metrics.trainedAt,
-      feature_count: metrics.dataset.features,
-      feature_names: metrics.dataset.featureNames,
-      threshold: metrics.threshold.value,
-      train_pairs: metrics.dataset.splits.train.pairs,
-      validation_pairs: metrics.dataset.splits.validation.pairs,
-      test_pairs: metrics.dataset.splits.test.pairs,
-      test_precision: metrics.test.precision,
-      test_recall: metrics.test.recall,
-      test_f1: metrics.test.f1,
-      test_accuracy: metrics.test.accuracy,
-      test_roc_auc: metrics.test.roc_auc ?? null,
-      test_pr_auc: metrics.test.pr_auc ?? null,
-      test_true_positives: metrics.test.true_positives,
-      test_true_negatives: metrics.test.true_negatives,
-      test_false_positives: metrics.test.false_positives,
-      test_false_negatives: metrics.test.false_negatives,
-      metrics,
-      cost_model: metrics.costModel,
-      is_active: true,
-      published_at: new Date().toISOString(),
-    },
-    { onConflict: "model_version,trained_at" },
-  );
-
-  if (error) {
+    if (deactivated > 0) {
+      console.log(`  deactivated ${deactivated} previously active model(s)`);
+    }
+  } catch (error) {
+    const code = sqlState(error);
     throw new Error(
-      `Could not write to ml_model: ${error.message}` +
-        (error.code === "42P01"
+      `Could not write to ml_model: ${describeDbError(error)}` +
+        (code === "42P01"
           ? " — the table does not exist; apply supabase/migrations/0003_lenderlens_schema.sql"
-          : error.code === "42501"
-            ? " — permission denied; migration 0003 grants the service role access to this table"
+          : code === "42501"
+            ? " — permission denied; the DATABASE_URL user needs write access to ml_model"
             : ""),
     );
+  } finally {
+    await sql.end();
   }
 
   console.log("\n  published and marked active.");

@@ -22,7 +22,7 @@ import {
  *
  * Runs the full verification pipeline and returns a VerificationResult.
  *
- * Server-only by construction. The Supabase service-role key never leaves this
+ * Server-only by construction. The DATABASE_URL credential never leaves this
  * process, the compiled RBI index is never sent to the browser, and the
  * outbound request to the lender's site is made from here — which is also why
  * the endpoint is rate limited.

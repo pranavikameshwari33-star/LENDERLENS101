@@ -1,7 +1,7 @@
 /**
  * Text normalisation shared by the RBI importer and the verification APIs.
  *
- * This module has NO dependencies on Next.js, Supabase or the filesystem so
+ * This module has NO dependencies on Next.js, the database or the filesystem so
  * that the import script and the request path apply byte-identical rules. If
  * these two ever diverged, exact-match lookups would silently start missing.
  */
