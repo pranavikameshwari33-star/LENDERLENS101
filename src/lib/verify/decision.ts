@@ -20,6 +20,7 @@
  * is the correct answer; "probably fine" and "probably a scam" are both worse.
  */
 
+import type { RetrievalRoute } from "../index/search";
 import type { Signal } from "./signals";
 import type {
   CompanyIdentityFindings,
@@ -85,6 +86,39 @@ function subjectOf(input: DecisionInput): Subject {
   return known === null ? { named: "this lender", opener: "This lender" } : { named: known, opener: known };
 }
 
+/**
+ * Retrieval routes that tie the claim to ONE specific RBI record: the MCA's
+ * unique company number, a website the RBI publishes for the institution, or
+ * the contact domain the RBI records for it.
+ *
+ * Deliberately absent: an exact or former name, and anything the model or the
+ * fallback similarity accepted. A registered name is public and is precisely
+ * what an impersonator copies, so on its own it can describe the institution
+ * but cannot identify the party in front of the user.
+ */
+const IDENTIFIER_ROUTES: ReadonlySet<RetrievalRoute> = new Set<RetrievalRoute>([
+  "cin",
+  "official_website",
+  "email_domain",
+]);
+
+/**
+ * Whether the matched RBI record was reached by an identifier rather than by
+ * a name. Only then may the verdict be GREEN; otherwise it is capped at AMBER.
+ *
+ * Routes are read rather than `identifiedBy`, because `identifiedBy` keeps only
+ * the first identifier that hit: a name and an RBI-recorded e-mail domain that
+ * both reach the same record are reported as `exact_name`, yet the domain is
+ * what identifies it. A website the user was given that sits on the domain
+ * the RBI records for this same entity counts for the same reason.
+ */
+export function establishedByIdentifier(input: DecisionInput): boolean {
+  const primary = input.regulatory.primary;
+  if (!primary) return false;
+  if (primary.routes.some((route) => IDENTIFIER_ROUTES.has(route))) return true;
+  return input.website.matchesRegisteredEmailDomain;
+}
+
 export function decide(input: DecisionInput): Decision {
   const reasons: string[] = [];
   const subject = subjectOf(input);
@@ -138,14 +172,27 @@ export function decide(input: DecisionInput): Decision {
   }
 
   // --- assemble the verdict ------------------------------------------------
-  const verdict = resolveVerdict({
+  const { verdict, cappedAtAmber } = resolveVerdict({
     input,
     cancelled,
     criticalCount: criticalSignals.length,
     highCount: highSignals.length,
     impersonationEvidence,
     cinConflict,
+    identified: establishedByIdentifier(input),
   });
+
+  // -- RULE 6 -------------------------------------------------------------
+  // Everything else lined up, but the record was found by name alone. That is
+  // AMBER, and the reader is told exactly why and what would settle it.
+  if (cappedAtAmber) {
+    reasons.push(
+      `${subject.opener} matches an RBI record by name only. A registered company name is public and ` +
+        `is exactly what an impersonator copies, so the name alone cannot show that the party ` +
+        `contacting you is this institution. Its CIN, or a website or e-mail address on a domain the ` +
+        `RBI records for it, would.`,
+    );
+  }
 
   if (verdict === "green") {
     reasons.push(
@@ -173,10 +220,17 @@ export function decide(input: DecisionInput): Decision {
     verdict,
     verdictLabel: VERDICT_LABELS[verdict],
     verdictShort: VERDICT_SHORT[verdict],
-    headline: headlineFor(verdict, subject, input),
-    summary: summaryFor(verdict, subject, input),
+    headline: cappedAtAmber
+      ? `${subject.opener} matches an RBI record by name only — its identity is not confirmed`
+      : headlineFor(verdict, subject, input),
+    summary: cappedAtAmber
+      ? "The name matches a lender in the RBI's records and nothing else checked contradicts it. But " +
+        "a name is not an identifier: anyone can use a registered company's name. Ask for the " +
+        "lender's CIN, or check that its website or e-mail is on the domain the RBI records, and run " +
+        "the check again."
+      : summaryFor(verdict, subject, input),
     reasons,
-    recommendedActions: actionsFor(verdict, input),
+    recommendedActions: actionsFor(verdict, input, cappedAtAmber),
     matrix: buildMatrix(input),
   };
 }
@@ -192,16 +246,19 @@ function resolveVerdict(context: {
   highCount: number;
   impersonationEvidence: boolean;
   cinConflict: boolean;
-}): Verdict {
+  /** The matched record was reached by an identifier, not by a name. */
+  identified: boolean;
+}): { verdict: Verdict; cappedAtAmber: boolean } {
+  const verdict = (value: Verdict) => ({ verdict: value, cappedAtAmber: false });
   const { input } = context;
 
   // RED — a published regulatory fact, or a behaviour that is conclusive.
-  if (context.cancelled) return "red";
-  if (context.criticalCount > 0) return "red";
-  if (context.impersonationEvidence) return "red";
-  if (context.cinConflict) return "red";
-  if (input.scamSignals.level === "high") return "red";
-  if (context.highCount >= 3) return "red";
+  if (context.cancelled) return verdict("red");
+  if (context.criticalCount > 0) return verdict("red");
+  if (context.impersonationEvidence) return verdict("red");
+  if (context.cinConflict) return verdict("red");
+  if (input.scamSignals.level === "high") return verdict("red");
+  if (context.highCount >= 3) return verdict("red");
 
   // GRAY — not enough to say anything either way. Checked before amber so that
   // a thin check is reported as thin rather than dressed up as a caution.
@@ -219,22 +276,29 @@ function resolveVerdict(context: {
       (item.severity === "critical" || item.severity === "high" || item.severity === "medium"),
   );
 
-  if (nothingCorroborated && concernsOtherThanAbsence.length === 0) return "gray";
+  if (nothingCorroborated && concernsOtherThanAbsence.length === 0) return verdict("gray");
 
   // AMBER — something is corroborated but something else does not line up.
-  if (context.highCount > 0) return "amber";
-  if (input.regulatory.status === "conflicting") return "amber";
-  if (input.company.status === "partial" || input.company.status === "mismatch") return "amber";
-  if (input.website.status === "inconsistent" || input.email.status === "inconsistent") return "amber";
-  if (input.loanTerms.status === "high_concern" || input.loanTerms.status === "caution") return "amber";
-  if (input.scamSignals.level === "medium") return "amber";
-  if (concernsOtherThanAbsence.length > 0) return "amber";
+  if (context.highCount > 0) return verdict("amber");
+  if (input.regulatory.status === "conflicting") return verdict("amber");
+  if (input.company.status === "partial" || input.company.status === "mismatch") return verdict("amber");
+  if (input.website.status === "inconsistent" || input.email.status === "inconsistent") return verdict("amber");
+  if (input.loanTerms.status === "high_concern" || input.loanTerms.status === "caution") return verdict("amber");
+  if (input.scamSignals.level === "medium") return verdict("amber");
+  if (concernsOtherThanAbsence.length > 0) return verdict("amber");
 
   // GREEN — requires positive regulatory corroboration. Absence of bad news is
   // never enough on its own.
-  if (input.regulatory.status === "verified" && input.company.status === "match") return "green";
+  //
+  // And the positive corroboration must be an identification. A match by name
+  // (exact, former, or accepted by the model or the similarity fallback) is
+  // capped at AMBER: only a CIN, an RBI-listed website or an RBI-recorded
+  // contact domain may produce GREEN.
+  if (input.regulatory.status === "verified" && input.company.status === "match") {
+    return context.identified ? verdict("green") : { verdict: "amber", cappedAtAmber: true };
+  }
 
-  return "gray";
+  return verdict("gray");
 }
 
 // ---------------------------------------------------------------------------
@@ -298,8 +362,15 @@ function summaryFor(verdict: Verdict, subject: Subject, input: DecisionInput): s
 // Recommended actions
 // ---------------------------------------------------------------------------
 
-function actionsFor(verdict: Verdict, input: DecisionInput): string[] {
+function actionsFor(verdict: Verdict, input: DecisionInput, cappedAtAmber = false): string[] {
   const actions: string[] = [];
+
+  if (cappedAtAmber) {
+    actions.push(
+      "Ask the lender for its CIN (Corporate Identification Number) and run this check again with it. " +
+        "A registered lender will give it without hesitation.",
+    );
+  }
 
   if (verdict === "red" || verdict === "amber") {
     actions.push(
