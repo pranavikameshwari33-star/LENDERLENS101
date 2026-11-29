@@ -271,6 +271,12 @@ export interface VerificationResult {
 
   /** Non-fatal problems: a check that could not be run, a source unavailable. */
   readonly notices: readonly string[];
+  /**
+   * Set only when the RBI reference data could not be read, in which case no
+   * layer ran and the verdict is GRAY. The honest internal cause, kept
+   * separate from how the headline presents a GRAY to the user.
+   */
+  readonly registryUnavailableReason?: string;
   readonly checkedAt: string;
   readonly durationMs: number;
 }

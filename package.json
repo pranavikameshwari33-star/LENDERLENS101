@@ -20,7 +20,7 @@
     "ml:train": "python ml/train.py",
     "ml:all": "npm run ml:pairs && npm run ml:train",
     "demo": "node --conditions=react-server --import tsx scripts/demo-cases.ts",
-    "test:engine": "node --conditions=react-server --import tsx --test \"tests/engine.test.ts\" \"tests/rate-limit.test.ts\" \"tests/investigate-agent.test.ts\" \"tests/contact-domain.test.ts\"",
+    "test:engine": "node --conditions=react-server --import tsx --test \"tests/engine.test.ts\" \"tests/rate-limit.test.ts\" \"tests/investigate-agent.test.ts\" \"tests/contact-domain.test.ts\" \"tests/registry-unavailable.test.ts\"",
     "ml:publish": "tsx scripts/publish-model.ts"
   },
   "dependencies": {
