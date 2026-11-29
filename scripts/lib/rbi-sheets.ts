@@ -6,10 +6,10 @@
  * a name cell is split from its parenthetical aliases, how the "Record" sheet
  * stacks two tables in one worksheet.
  *
- * It is deliberately free of both Supabase and the filesystem cache, because
+ * It is deliberately free of both the database and the filesystem cache, because
  * the same rows feed two consumers:
  *
- *   scripts/import-rbi.ts   -> Supabase (the durable store)
+ *   scripts/import-rbi.ts   -> PostgreSQL (the durable store)
  *   scripts/build-index.ts  -> data/index/entity-index.json (the runtime index)
  *
  * If the parsing lived in either one, the two would drift and the application

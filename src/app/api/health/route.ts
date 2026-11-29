@@ -4,13 +4,14 @@ import { isEntityIndexBuilt, loadEntityIndex } from "@/lib/index/store";
 import { areMetricsAvailable, loadModelMetrics } from "@/lib/ml/artifacts";
 import { isModelBuilt, loadEntityMatchModel } from "@/lib/ml/model";
 import { isPepperEphemeral } from "@/lib/security/rate-limit";
-import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase-admin";
+import { getDb, isDatabaseConfigured } from "@/lib/db/client";
+import { describeDbError, sqlState } from "@/lib/db/sql";
 
 /**
  * GET /api/health
  *
  * Answers "is this deployment actually set up?" without opening a dashboard:
- * which datasets are loaded, whether the model is present, whether Supabase is
+ * which datasets are loaded, whether the model is present, whether PostgreSQL is
  * reachable, and whether the rate limiter has a configured pepper.
  *
  * It never reports a credential — only whether one is present. Nothing here
@@ -93,53 +94,62 @@ export async function GET(): Promise<Response> {
       }
     : { ok: false, message: "No evaluation artifact. Run `npm run ml:all`." };
 
-  // --- Supabase (optional at request time) --------------------------------
-  if (!isSupabaseConfigured()) {
-    checks.supabase = {
+  // --- PostgreSQL (optional at request time) ------------------------------
+  if (!isDatabaseConfigured()) {
+    checks.database = {
       ok: false,
       required: false,
       message:
-        "Not configured. Verification still works: Supabase holds the durable copy of the RBI " +
-        "corpus, the model registry and the audit log, none of which are on a request's critical path.",
+        "Not configured (DATABASE_URL is not set). Verification still works: the database holds the " +
+        "durable copy of the RBI corpus, the model registry and the audit log, none of which are on a " +
+        "request's critical path.",
     };
   } else {
     try {
-      const client = getSupabaseAdmin();
+      const sql = getDb();
 
-      // `head: true` on a missing table can come back without an error, which
-      // would let this endpoint report "connected" about a database that has
-      // no schema at all. Selecting a row makes the failure visible.
-      const [migrations, banks, models] = await Promise.all([
-        client.from("schema_migrations").select("version"),
-        client.from("rbi_bank").select("*", { count: "exact" }).limit(1),
-        client.from("ml_model").select("model_version").eq("is_active", true).limit(1),
+      // Each probe fails on its own, so a missing table is reported as a
+      // missing schema rather than as an unreachable server.
+      const [migrations, banks, models] = await Promise.allSettled([
+        sql<{ version: string }[]>`select version from public.schema_migrations order by version`,
+        sql<{ n: number }[]>`select count(*)::int as n from public.rbi_bank`,
+        sql<{ model_version: string }[]>`
+          select model_version from public.ml_model where is_active limit 1
+        `,
       ]);
 
-      const applied = (migrations.data ?? [])
-        .map((row) => (typeof row.version === "string" ? row.version : null))
-        .filter((version): version is string => version !== null);
+      // A connection failure rejects every probe the same way; surface it as one.
+      if (migrations.status === "rejected" && sqlState(migrations.reason) === null) {
+        throw migrations.reason;
+      }
 
-      const schemaReady = !migrations.error && !banks.error;
+      const applied = migrations.status === "fulfilled"
+        ? migrations.value.map((row) => row.version)
+        : [];
+      const bankRows = banks.status === "fulfilled" ? banks.value[0]?.n ?? 0 : 0;
+      const schemaReady = migrations.status === "fulfilled" && banks.status === "fulfilled";
 
-      checks.supabase = {
+      checks.database = {
         ok: schemaReady,
         required: false,
         migrationsApplied: applied,
-        bankRows: banks.count ?? 0,
-        activeModel: models.data?.[0]?.model_version ?? null,
+        bankRows,
+        activeModel: models.status === "fulfilled" ? models.value[0]?.model_version ?? null : null,
         message: schemaReady
-          ? (banks.count ?? 0) > 0
+          ? bankRows > 0
             ? "Connected, schema applied, RBI data imported."
             : "Connected and schema applied, but no rows imported. Run `npm run import:rbi`."
-          : "Reachable, but the schema has not been applied. Run the files in " +
-            "supabase/migrations/ in the SQL Editor, then `npm run import:rbi`. " +
+          : "Reachable, but the schema has not been applied. Apply the files in " +
+            "supabase/migrations/ with psql, then `npm run import:rbi`. " +
             "Verification is unaffected — it reads the compiled index on disk.",
       };
     } catch (error) {
-      checks.supabase = {
+      checks.database = {
         ok: false,
         required: false,
-        message: error instanceof Error ? error.message : "Could not reach Supabase.",
+        message: error instanceof Error
+          ? `Could not reach the database: ${describeDbError(error)}`
+          : "Could not reach the database.",
       };
     }
   }

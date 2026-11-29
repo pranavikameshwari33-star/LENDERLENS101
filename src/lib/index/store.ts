@@ -6,7 +6,7 @@
  * IDF — is built at load time rather than stored, because rebuilding it takes
  * a few tens of milliseconds and storing it would double the file size.
  *
- * This module has no Next.js, Supabase or network dependency, so the training
+ * This module has no Next.js, database or network dependency, so the training
  * pipeline in `scripts/ml/` loads exactly the same index the request path does.
  */
 

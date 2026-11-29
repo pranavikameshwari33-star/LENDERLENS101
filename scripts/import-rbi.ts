@@ -1,5 +1,5 @@
 /**
- * Import the RBI reference workbooks into Supabase.
+ * Import the RBI reference workbooks into PostgreSQL (DATABASE_URL).
  *
  *   npm run import:rbi              -- import everything
  *   npm run import:rbi -- --dry-run -- parse and report, write nothing
@@ -21,9 +21,11 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
 
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { Sql } from "postgres";
 
-import { requireSupabaseCredentials } from "./lib/script-env.ts";
+import { openScriptDb } from "./lib/script-db.ts";
+import { describeDatabaseUrl, requireDatabaseUrl } from "./lib/script-env.ts";
+import { describeDbError, insertJsonRows } from "../src/lib/db/sql.ts";
 import {
   DATA_DIR,
   readCancelledRecordSheet,
@@ -84,31 +86,32 @@ function parseOptions(argv: readonly string[]): Options {
 }
 
 // ---------------------------------------------------------------------------
-// Supabase writes
+// Database writes
 //
 // The sheets themselves are parsed by scripts/lib/rbi-sheets.ts, which is
 // shared with the entity-index builder so the two can never disagree about
 // what a row means.
 // ---------------------------------------------------------------------------
 
+const SOURCE_KEY = ["source_file", "source_sheet", "source_row_number"] as const;
+
 async function upsertRows(
-  client: SupabaseClient,
+  sql: Sql,
   table: string,
   rows: readonly DbRow[],
   stats: ImportStats,
-  onConflict = "source_file,source_sheet,source_row_number",
+  onConflict: readonly string[] = SOURCE_KEY,
 ): Promise<void> {
   for (let start = 0; start < rows.length; start += UPSERT_CHUNK_SIZE) {
     const chunk = rows.slice(start, start + UPSERT_CHUNK_SIZE);
-    const { error } = await client
-      .from(table)
-      .upsert(chunk, { onConflict });
-
-    if (error) {
+    try {
+      await insertJsonRows(sql, table, chunk, { onConflict });
+    } catch (error) {
       stats.errorCount += 1;
+      const hint = (error as { hint?: unknown }).hint;
       throw new Error(
-        `Upsert into ${table} failed at rows ${start + 1}-${start + chunk.length}: ${error.message}` +
-          (error.hint ? ` (hint: ${error.hint})` : ""),
+        `Upsert into ${table} failed at rows ${start + 1}-${start + chunk.length}: ${describeDbError(error)}` +
+          (typeof hint === "string" ? ` (hint: ${hint})` : ""),
       );
     }
 
@@ -128,27 +131,25 @@ async function upsertRows(
  * null meaning it was written before provenance tracking existed.
  */
 async function pruneStaleRows(
-  client: SupabaseClient,
+  sql: Sql,
   table: string,
   fileName: string,
   sheetName: string,
   importedAt: string,
   stats: ImportStats,
 ): Promise<void> {
-  const { data, error } = await client
-    .from(table)
-    .delete()
-    .eq("source_file", fileName)
-    .eq("source_sheet", sheetName)
-    .or(`last_imported_at.lt.${importedAt},last_imported_at.is.null`)
-    .select("id");
-
-  if (error) {
+  try {
+    const deleted = await sql`
+      delete from ${sql(table)}
+      where source_file = ${fileName}
+        and source_sheet = ${sheetName}
+        and (last_imported_at < ${importedAt}::timestamptz or last_imported_at is null)
+    `;
+    stats.rowsPruned = deleted.count;
+  } catch (error) {
     stats.errorCount += 1;
-    throw new Error(`Pruning stale rows from ${table} failed: ${error.message}`);
+    throw new Error(`Pruning stale rows from ${table} failed: ${describeDbError(error)}`);
   }
-
-  stats.rowsPruned = data?.length ?? 0;
 }
 
 /**
@@ -163,22 +164,22 @@ async function pruneStaleRows(
  * than a side effect.
  */
 async function handleLegacyRows(
-  client: SupabaseClient,
+  sql: Sql,
   table: string,
   pruneLegacy: boolean,
   stats: ImportStats,
 ): Promise<void> {
-  const { count, error } = await client
-    .from(table)
-    .select("id", { count: "exact", head: true })
-    .is("source_file", null);
-
-  if (error) {
-    stats.notes.push(`could not check ${table} for rows without provenance: ${error.message}`);
+  let legacyCount: number;
+  try {
+    const [row] = await sql<{ n: number }[]>`
+      select count(*)::int as n from ${sql(table)} where source_file is null
+    `;
+    legacyCount = row?.n ?? 0;
+  } catch (error) {
+    stats.notes.push(`could not check ${table} for rows without provenance: ${describeDbError(error)}`);
     return;
   }
 
-  const legacyCount = count ?? 0;
   if (legacyCount === 0) return;
 
   if (!pruneLegacy) {
@@ -193,58 +194,56 @@ async function handleLegacyRows(
     return;
   }
 
-  const { data, error: deleteError } = await client
-    .from(table)
-    .delete()
-    .is("source_file", null)
-    .select("id");
-
-  if (deleteError) {
+  let removed: number;
+  try {
+    removed = (await sql`delete from ${sql(table)} where source_file is null`).count;
+  } catch (error) {
     stats.errorCount += 1;
-    throw new Error(`Removing rows without provenance from ${table} failed: ${deleteError.message}`);
+    throw new Error(
+      `Removing rows without provenance from ${table} failed: ${describeDbError(error)}`,
+    );
   }
 
-  const removed = data?.length ?? 0;
   stats.rowsPruned += removed;
   stats.notes.push(`removed ${removed} row(s) from ${table} that predated provenance tracking`);
 }
 
 async function recordImportRun(
-  client: SupabaseClient,
+  sql: Sql,
   result: SheetReadResult,
   startedAt: string,
   status: "succeeded" | "failed",
   failureMessage: string | null,
 ): Promise<void> {
   const { stats } = result;
-  const { error } = await client.from("import_runs").insert({
-    started_at: startedAt,
-    finished_at: new Date().toISOString(),
-    status,
-    source_file: result.fileName,
-    source_sheet: result.sheetName,
-    target_table: result.table,
-    dataset_as_of: result.datasetAsOf,
-    dataset_title: result.datasetTitle,
-    rows_read: stats.rowsRead,
-    rows_imported: stats.rowsImported,
-    rows_skipped: stats.rowsSkipped,
-    rows_missing_cin: stats.rowsMissingCin,
-    rows_invalid_cin: stats.rowsInvalidCin,
-    rows_missing_email: stats.rowsMissingEmail,
-    duplicate_keys: stats.duplicateKeys,
-    rows_pruned: stats.rowsPruned,
-    error_count: stats.errorCount,
-    notes: {
-      // Bounded so a pathological file cannot bloat the row.
-      messages: stats.notes.slice(0, 200),
-      truncated: stats.notes.length > 200,
-      failure: failureMessage,
-    },
-  });
-
-  if (error) {
-    console.warn(`  ! could not write import_runs entry: ${error.message}`);
+  try {
+    await insertJsonRows(sql, "import_runs", [{
+      started_at: startedAt,
+      finished_at: new Date().toISOString(),
+      status,
+      source_file: result.fileName,
+      source_sheet: result.sheetName,
+      target_table: result.table,
+      dataset_as_of: result.datasetAsOf,
+      dataset_title: result.datasetTitle,
+      rows_read: stats.rowsRead,
+      rows_imported: stats.rowsImported,
+      rows_skipped: stats.rowsSkipped,
+      rows_missing_cin: stats.rowsMissingCin,
+      rows_invalid_cin: stats.rowsInvalidCin,
+      rows_missing_email: stats.rowsMissingEmail,
+      duplicate_keys: stats.duplicateKeys,
+      rows_pruned: stats.rowsPruned,
+      error_count: stats.errorCount,
+      notes: {
+        // Bounded so a pathological file cannot bloat the row.
+        messages: stats.notes.slice(0, 200),
+        truncated: stats.notes.length > 200,
+        failure: failureMessage,
+      },
+    }]);
+  } catch (error) {
+    console.warn(`  ! could not write import_runs entry: ${describeDbError(error)}`);
   }
 }
 
@@ -321,14 +320,23 @@ async function main(): Promise<void> {
   console.log(`  cancelled workbook as of:  ${cancelledAsOf ?? "unknown"}`);
   if (options.dryRun) console.log("  MODE: dry run — the database will not be touched");
 
-  const client = options.dryRun
-    ? null
-    : (() => {
-        const { url, serviceRoleKey } = requireSupabaseCredentials();
-        return createClient(url, serviceRoleKey, {
-          auth: { autoRefreshToken: false, persistSession: false },
-        });
-      })();
+  const client = options.dryRun ? null : openScriptDb();
+  if (client) console.log(`  database: ${describeDatabaseUrl(requireDatabaseUrl())}`);
+
+  try {
+    await runImport(client, options, importedAt, registeredAsOf, cancelledAsOf);
+  } finally {
+    await client?.end();
+  }
+}
+
+async function runImport(
+  client: Sql | null,
+  options: Options,
+  importedAt: string,
+  registeredAsOf: string | null,
+  cancelledAsOf: string | null,
+): Promise<void> {
 
   const selected = DATASETS.filter(
     (dataset) => options.only === null || options.only.has(dataset.key),
@@ -390,15 +398,15 @@ async function main(): Promise<void> {
     if (client) {
       for (let start = 0; start < rows.length; start += UPSERT_CHUNK_SIZE) {
         const chunk = rows.slice(start, start + UPSERT_CHUNK_SIZE);
-        const { error } = await client
-          .from(REFERENCE_SHEET.table)
-          .upsert(chunk, {
-            onConflict: "source_file,source_sheet,source_row_number,source_column",
+        try {
+          await insertJsonRows(client, REFERENCE_SHEET.table, chunk, {
+            onConflict: [...SOURCE_KEY, "source_column"],
           });
-        if (error) {
+        } catch (error) {
+          const message = describeDbError(error);
           result.stats.errorCount += 1;
-          await recordImportRun(client, result, startedAt, "failed", error.message);
-          throw new Error(`Upsert into ${REFERENCE_SHEET.table} failed: ${error.message}`);
+          await recordImportRun(client, result, startedAt, "failed", message);
+          throw new Error(`Upsert into ${REFERENCE_SHEET.table} failed: ${message}`);
         }
         result.stats.rowsImported += chunk.length;
       }
@@ -420,7 +428,7 @@ async function main(): Promise<void> {
 
     if (client) {
       try {
-        await upsertRows(client, "rbi_bank", result.rows, result.stats, "source_file,source_sheet,source_row_number");
+        await upsertRows(client, "rbi_bank", result.rows, result.stats, SOURCE_KEY);
         if (options.prune) {
           await pruneStaleRows(
             client, "rbi_bank", result.fileName, result.sheetName, importedAt, result.stats,
