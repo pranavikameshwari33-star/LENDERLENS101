@@ -48,6 +48,20 @@ export interface RateLimitOptions {
 
 export const VERIFY_RATE_LIMIT: RateLimitOptions = { limit: 20, windowMs: 60_000 };
 export const SEARCH_RATE_LIMIT: RateLimitOptions = { limit: 60, windowMs: 60_000 };
+/**
+ * Reading a website through AnySearch costs up to five paid calls, so it has a
+ * tighter allowance of its own. Use it with `rateLimitScope`, so it does not
+ * share a bucket with the endpoint's own limit.
+ */
+export const SITE_READ_RATE_LIMIT: RateLimitOptions = { limit: 6, windowMs: 60_000 };
+
+/**
+ * A client identifier for a separately counted limit. Buckets are keyed on the
+ * identifier alone, so two limits on the same client need distinct scopes.
+ */
+export function rateLimitScope(scope: string, clientIdentifierValue: string): string {
+  return `${scope}\u0000${clientIdentifierValue}`;
+}
 
 /** Buckets are evicted once this many are held, oldest window first. */
 const MAX_BUCKETS = 10_000;

@@ -15,7 +15,7 @@ const SHORT: Record<Verdict, string> = {
   green: "LOW RISK",
   amber: "CAUTION",
   red: "HIGH RISK",
-  gray: "INSUFFICIENT EVIDENCE",
+  gray: "NOT VERIFIED",
 };
 
 function verification(verdict: Verdict): VerificationResult {
@@ -65,11 +65,11 @@ describe("the banner the user reads", () => {
     }
   });
 
-  it("never shows INSUFFICIENT EVIDENCE: GRAY is HIGH RISK", () => {
+  it("labels GRAY as NOT VERIFIED — never HIGH RISK, never LOW RISK", () => {
     const headline = resolveHeadline(verification("gray"), null);
-    assert.equal(headline.tone, "red");
-    assert.equal(headline.short, "HIGH RISK");
-    assert.doesNotMatch(headline.short, /INSUFFICIENT/);
+    assert.equal(headline.tone, "gray");
+    assert.equal(headline.short, "NOT VERIFIED");
+    assert.doesNotMatch(headline.short, /INSUFFICIENT|HIGH RISK|LOW RISK/);
   });
 
   it("lowers GREEN to CAUTION when the website contradicts the record", () => {
@@ -97,7 +97,7 @@ describe("the banner the user reads", () => {
       for (const outcome of ALL_OUTCOMES) {
         const after = resolveHeadline(verification(verdict), site(outcome));
         assert.deepEqual(after, before, `${verdict} + ${outcome} must leave the banner as it was`);
-        assert.ok(rank[after.tone] <= rank[verdict === "gray" ? "red" : verdict]);
+        assert.ok(rank[after.tone] <= rank[verdict]);
       }
     }
   });

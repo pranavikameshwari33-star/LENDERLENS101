@@ -32,11 +32,18 @@ import { resolveEntities } from "./matcher";
 import { registryUnavailableResult } from "./unavailable";
 import { bySeverity, type Signal } from "./signals";
 import { INPUT_KIND_LABELS, type ParsedInput } from "./input";
+import { applyWebsiteOwner } from "../website-owner/apply";
+import { resolveWebsiteOwner, type SiteReader } from "../website-owner/resolve";
 import type { ModelFindings, VerificationResult } from "./types";
 
 export interface EngineOptions {
-  /** Skip the outbound HTTP request to the lender's site. */
+  /** Skip the outbound HTTP request to the lender's site, and reading it through AnySearch. */
   readonly skipWebsiteCheck?: boolean;
+  /**
+   * Reads a website's pages for the owner check (website inputs only).
+   * Defaults to AnySearch; the API route passes a rate-limited one, tests a fake.
+   */
+  readonly readSite?: SiteReader;
 }
 
 export class VerificationUnavailableError extends Error {
@@ -182,7 +189,7 @@ export async function verify(
     ),
   ];
 
-  return {
+  const result: VerificationResult = {
     query: {
       raw: input.raw,
       interpretedAs: input.kind,
@@ -225,6 +232,33 @@ export async function verify(
     checkedAt: new Date().toISOString(),
     durationMs: Date.now() - startedAt,
   };
+
+  // --- a website input: who owns the site? ----------------------------------
+  // With only a URL there is no company to look up, so the owner is worked out
+  // first (RBI-recorded domain, else the site's own pages) and decides the
+  // verdict. Skipped when the other checks already made it HIGH RISK, or when
+  // the RBI data itself already identified the site.
+  if (isWebsiteInput(input) && result.verdict !== "red" && !identifiedByRbiData(result)) {
+    const owner = await resolveWebsiteOwner(input.hostname!, index, {
+      readSite: options.readSite,
+      skipNetwork: options.skipWebsiteCheck === true,
+    });
+    const withOwner = applyWebsiteOwner(result, owner);
+    return { ...withOwner, durationMs: Date.now() - startedAt };
+  }
+
+  return result;
+}
+
+/** A website and nothing that names the company: no company name, no CIN. */
+export function isWebsiteInput(input: ParsedInput): boolean {
+  return input.websiteUrl !== null && input.hostname !== null && !input.companyName && !input.cin;
+}
+
+const RBI_IDENTIFIER_ROUTES = new Set(["official_website", "email_domain", "cin"]);
+
+function identifiedByRbiData(result: VerificationResult): boolean {
+  return result.regulatory.primary?.routes.some((route) => RBI_IDENTIFIER_ROUTES.has(route)) ?? false;
 }
 
 /** Format an ISO date for display, in Indian English. */
