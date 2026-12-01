@@ -24,8 +24,10 @@
  *         cannot be told apart -> NOT VERIFIED (not HIGH RISK).
  *
  * Choosing among several candidates, always the same way:
- *   1. banks drop out when anything else is named: lending sites routinely
- *      name the bank that holds their escrow or collects payments;
+ *   0. a bank is a candidate at all only where the site is presented as that
+ *      bank (`presentsAsBank`): a bank named as a payments, escrow, UPI or
+ *      NACH partner is not;
+ *   1. banks drop out when anything else is named;
  *   2. for CINs, a candidate whose registered name is also given wins;
  *   3. then, a candidate whose RBI record gives this very domain wins;
  *   4. anything still tied is ambiguous.
@@ -35,7 +37,7 @@ import type { ReadPage } from "../site-identity/evaluate";
 import { findCins } from "../site-identity/evaluate";
 import type { SitePageRead } from "../site-identity/types";
 import { classifyHit, hitText, type OwnerEvidence } from "./evidence";
-import type { OwnerLookups } from "./lookups";
+import { canonicalName, type OwnerLookups } from "./lookups";
 import type {
   OwnerSearchSummary,
   OwnerSource,
@@ -129,6 +131,28 @@ function pick(
 }
 
 // ---------------------------------------------------------------------------
+// Banks
+// ---------------------------------------------------------------------------
+
+/** Words that make a bank a partner of the site rather than the site itself. */
+const PARTNER_WORDS = /\b(payments?|escrow|upi|e-?nach|nach|partner\w*)\b/i;
+
+/**
+ * A bank is an owner candidate only where the source presents the site as that
+ * bank: the bank's name in the title of the site's own page (and the title is
+ * not about payments, escrow, UPI or NACH), or "operated by" / "owned by" the
+ * bank. Lending sites name banks all the time as partners (payments, escrow,
+ * UPI, NACH mandates); that is not who owns them.
+ */
+export function presentsAsBank(bankName: string, title: string | null, text: string, onSite: boolean): boolean {
+  const name = canonicalName(bankName);
+  if (name.length === 0) return false;
+  if (onSite && title && ` ${canonicalName(title)} `.includes(` ${name} `) && !PARTNER_WORDS.test(title)) return true;
+  const body = ` ${canonicalName(text)} `;
+  return body.includes(` OPERATED BY ${name} `) || body.includes(` OWNED BY ${name} `);
+}
+
+// ---------------------------------------------------------------------------
 // Evidence -> sources
 // ---------------------------------------------------------------------------
 
@@ -155,13 +179,16 @@ function sortEvidence(evidence: OwnerEvidence, domain: string, lookups: OwnerLoo
   const source = (base: OwnerSource, text: string): Source => ({
     ...base,
     cins: findCins(text),
-    named: lookups.recordsNamedIn(text),
+    named: lookups
+      .recordsNamedIn(text)
+      .filter((record) => record.standing !== "bank" || presentsAsBank(record.name, base.title, text, base.onSite)),
   });
 
   for (const page of evidence.pages) {
     if (!page.ok || seen.has(page.url)) continue;
     seen.add(page.url);
-    site.push(source({ url: page.url, title: page.title, via: "page", query: null, onSite: true }, page.text));
+    const text = page.title ? `${page.title}\n${page.text}` : page.text;
+    site.push(source({ url: page.url, title: page.title, via: "page", query: null, onSite: true }, text));
   }
 
   const searches = evidence.searches.map((search): OwnerSearchSummary => {

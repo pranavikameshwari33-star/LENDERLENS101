@@ -49,6 +49,9 @@ export interface EngineOptions {
   readonly readOfficialSite?: OfficialSiteReader;
 }
 
+/** From the start of a verification, the time by which every AnySearch call for a website input is done. */
+export const WEBSITE_OWNER_BUDGET_MS = 55_000;
+
 export class VerificationUnavailableError extends Error {
   constructor(message: string) {
     super(message);
@@ -245,6 +248,8 @@ export async function verify(
     const owner = await resolveWebsiteOwner(input.hostname!, index, {
       readSite: options.readSite,
       readOfficialSite: options.readOfficialSite,
+      // The route allows 60 s; AnySearch must be done well inside that.
+      deadline: startedAt + WEBSITE_OWNER_BUDGET_MS,
       skipNetwork: options.skipWebsiteCheck === true,
     });
     const withOwner = applyWebsiteOwner(result, owner);

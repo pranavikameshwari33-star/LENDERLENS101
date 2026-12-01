@@ -7,29 +7,62 @@ import "server-only";
  *   - the site's home page, then up to four of its About, Privacy, Terms and
  *     Contact pages, read with extract.
  *
- * Time budget: the searches and the home page run together (one AnySearch
- * timeout, 10 s), then the chosen pages in parallel (one more), so at most
- * about 20 s and eight AnySearch calls. A gathering in which every search
- * answered, and one stopped by an exhausted quota, are cached per host for 30
- * minutes; a timeout or a network error is not, so the next attempt is real.
- *
  * When the owner found has a different domain on record with the RBI, that
- * official domain is read too (`gatherOfficialEvidence`, up to three more
- * calls per official domain, see brand.ts).
+ * official domain is read too (`gatherOfficialEvidence`, see brand.ts).
+ *
+ * TIME. Everything runs against one deadline for the whole request, set by the
+ * engine under the route's 60 s limit. Each call gets the smaller of its own
+ * limit and the time left; with less than MIN_CALL_MS left, a call is not made
+ * and counts as a TIMEOUT. While the site itself is gathered, the time the
+ * official-domain read may need (OFFICIAL_RESERVE_MS) is kept back, cutting the
+ * site's own calls short if the request is already late. So:
+ *   site: searches and home page together, then the chosen pages: 2 x 10 s;
+ *   official domain: two searches and the home page together (home up to
+ *   25 s), then its About page with whatever time is left.
+ *
+ * A gathering in which every search answered, and one stopped by an exhausted
+ * quota, are cached per host for 30 minutes; a timeout or a network error is
+ * not, so the next attempt is real. The official read is not cached.
  *
  * The AnySearch client never reads or logs an error body (see anysearch.ts).
  */
 
 import {
+  EXTRACT_TIMEOUT_MS,
   extractPage,
   searchWeb,
   type ExtractResult,
   type SearchResult,
 } from "../site-identity/anysearch";
 import { extractLinks, pageText, type ReadPage } from "../site-identity/evaluate";
-import { officialQuery, type OfficialPage, type OfficialSiteEvidence } from "./brand";
+import { officialQueries, type OfficialPage, type OfficialSiteEvidence } from "./brand";
 import { ownerQueries, type EvidenceSearch, type OwnerEvidence } from "./evidence";
 import { chooseAboutPage, chooseOwnerPages } from "./pages";
+
+/** No call is started with less time left than this. */
+export const MIN_CALL_MS = 2_000;
+/** The site's own calls, at most. */
+export const OWNER_CALL_MS = EXTRACT_TIMEOUT_MS;
+/** The site's own calls are never cut below this while time is left. */
+const OWNER_CALL_FLOOR_MS = 4_000;
+/** Reading the official domain's home page, at most. */
+export const OFFICIAL_HOME_MS = 25_000;
+/** Kept back for the official-domain read while the site itself is gathered. */
+export const OFFICIAL_RESERVE_MS = OFFICIAL_HOME_MS + 2_000;
+/** Used when no deadline is given. */
+const DEFAULT_BUDGET_MS = 55_000;
+
+/** The time a call may take: up to `maxMs`, never past the deadline; null when too little is left. */
+export function callTimeout(deadline: number, maxMs: number, now: number = Date.now()): number | null {
+  const ms = Math.min(maxMs, deadline - now);
+  return ms >= MIN_CALL_MS ? ms : null;
+}
+
+/** A call to the site itself: as `callTimeout`, but leaving the official-domain read its time when it can. */
+export function ownerCallTimeout(deadline: number, now: number = Date.now()): number | null {
+  const cut = Math.min(OWNER_CALL_MS, Math.max(OWNER_CALL_FLOOR_MS, deadline - now - OFFICIAL_RESERVE_MS));
+  return callTimeout(deadline, cut, now);
+}
 
 const CACHE_TTL_MS = 30 * 60_000;
 const CACHE_MAX_ENTRIES = 200;
@@ -53,11 +86,32 @@ function cacheable(evidence: OwnerEvidence): boolean {
   return failures.includes("QUOTA_EXCEEDED") || evidence.searches.every((search) => search.ok);
 }
 
+export type SearchCall = (query: string, timeoutMs: number) => Promise<SearchResult>;
+export type ExtractCall = (url: string, timeoutMs: number) => Promise<ExtractResult>;
+
 export interface GatherOptions {
   /** Injected in tests. Default to AnySearch. */
-  readonly search?: (query: string) => Promise<SearchResult>;
-  readonly extract?: (url: string) => Promise<ExtractResult>;
+  readonly search?: SearchCall;
+  readonly extract?: ExtractCall;
   readonly useCache?: boolean;
+  /** When the whole request must be done (epoch ms). */
+  readonly deadline?: number;
+}
+
+/** The calls, made only when there is time for them. */
+function timed(options: GatherOptions) {
+  const search: SearchCall = options.search ?? ((query, timeoutMs) => searchWeb(query, { timeoutMs }));
+  const extract: ExtractCall = options.extract ?? ((url, timeoutMs) => extractPage(url, { timeoutMs }));
+  return {
+    search: (query: string, timeoutMs: number | null): Promise<SearchResult> =>
+      timeoutMs === null
+        ? Promise.resolve({ ok: false, query, failure: "TIMEOUT", httpStatus: null, requestId: null })
+        : search(query, timeoutMs),
+    extract: (url: string, timeoutMs: number | null): Promise<ExtractResult> =>
+      timeoutMs === null
+        ? Promise.resolve({ ok: false, url, failure: "TIMEOUT", httpStatus: null, requestId: null })
+        : extract(url, timeoutMs),
+  };
 }
 
 /**
@@ -77,15 +131,20 @@ export async function gatherOwnerEvidence(
     if (hit) cache.delete(key);
   }
 
-  const search = options.search ?? ((query: string) => searchWeb(query));
-  const extract = options.extract ?? ((url: string) => extractPage(url));
+  const deadline = options.deadline ?? Date.now() + DEFAULT_BUDGET_MS;
+  const { search, extract } = timed(options);
   const homeUrl = `https://${hostname}/`;
 
-  const [searches, home] = await Promise.all([Promise.all(ownerQueries(domain).map(search)), extract(homeUrl)]);
+  const first = ownerCallTimeout(deadline);
+  const [searches, home] = await Promise.all([
+    Promise.all(ownerQueries(domain).map((query) => search(query, first))),
+    extract(homeUrl, first),
+  ]);
   const pages: ReadPage[] = [toReadPage(home)];
   if (home.ok) {
     const chosen = chooseOwnerPages(extractLinks(home.content, homeUrl, hostname), homeUrl);
-    const results = await Promise.all(chosen.map((link) => extract(link.url)));
+    const second = ownerCallTimeout(deadline);
+    const results = await Promise.all(chosen.map((link) => extract(link.url, second)));
     pages.push(...results.map(toReadPage));
   }
 
@@ -111,24 +170,28 @@ function toOfficialPage(result: ExtractResult): OfficialPage {
 }
 
 /**
- * What an owner's official (RBI-recorded) domain says about `domain`: one
- * search, "site:<official> <domain>", with its home page, then its About page.
- * At most three AnySearch calls and two timeouts (about 20 s). Not cached.
+ * What an owner's official (RBI-recorded) domain says about `domain`: two
+ * searches (see `officialQueries`) with its home page (up to 25 s), then its
+ * About page with the time left. At most four AnySearch calls. Not cached.
  */
 export async function gatherOfficialEvidence(
   officialDomain: string,
   domain: string,
   options: Omit<GatherOptions, "useCache"> = {},
 ): Promise<OfficialSiteEvidence> {
-  const search = options.search ?? ((query: string) => searchWeb(query));
-  const extract = options.extract ?? ((url: string) => extractPage(url));
+  const deadline = options.deadline ?? Date.now() + DEFAULT_BUDGET_MS;
+  const { search, extract } = timed(options);
   const homeUrl = `https://${officialDomain}/`;
 
-  const [found, home] = await Promise.all([search(officialQuery(officialDomain, domain)), extract(homeUrl)]);
+  const searchMs = callTimeout(deadline, OWNER_CALL_MS);
+  const [searches, home] = await Promise.all([
+    Promise.all(officialQueries(officialDomain, domain).map((query) => search(query, searchMs))),
+    extract(homeUrl, callTimeout(deadline, OFFICIAL_HOME_MS)),
+  ]);
   const pages: OfficialPage[] = [toOfficialPage(home)];
   if (home.ok) {
     const about = chooseAboutPage(extractLinks(home.content, homeUrl, officialDomain), homeUrl);
-    if (about) pages.push(toOfficialPage(await extract(about.url)));
+    if (about) pages.push(toOfficialPage(await extract(about.url, callTimeout(deadline, OWNER_CALL_MS))));
   }
-  return { officialDomain, search: toEvidenceSearch(found), pages };
+  return { officialDomain, searches: searches.map(toEvidenceSearch), pages };
 }

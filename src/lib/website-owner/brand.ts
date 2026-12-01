@@ -5,8 +5,10 @@
  * RBI, the site is either that company's own brand site (KreditBee at
  * kreditbee.in, run by Krazybee Services Limited, RBI domain krazybee.com) or
  * an impersonation. The official domain settles it: its home and About pages,
- * and the results of a search for "site:<official> <this domain>" that are on
- * the official domain, are checked for this domain.
+ * and the search results that are really on the official domain (from two
+ * searches, see `officialQueries`), are checked for this domain. The search
+ * results count whether or not the home page could be read, so an official
+ * site that times out or refuses extraction can still vouch through them.
  *
  *   - named or linked, and not beside a warning -> LOW RISK, brand site;
  *   - named only beside a warning (fake, fraud, impersonat*, not affiliated...)
@@ -42,13 +44,19 @@ export interface OfficialPage {
 
 export interface OfficialSiteEvidence {
   readonly officialDomain: string;
-  readonly search: EvidenceSearch;
+  /** The searches of `officialQueries`, in order. */
+  readonly searches: readonly EvidenceSearch[];
   /** The official home page first, then its About page if it links one. */
   readonly pages: readonly OfficialPage[];
 }
 
-export function officialQuery(officialDomain: string, domain: string): string {
-  return `site:${officialDomain} ${domain}`;
+/**
+ * "site:<official> <domain>", and the official domain alone: AnySearch does
+ * not honour "site:", and a search for the bare domain is what returns pages
+ * on it.
+ */
+export function officialQueries(officialDomain: string, domain: string): string[] {
+  return [`site:${officialDomain} ${domain}`, officialDomain];
 }
 
 function escapeRegExp(value: string): string {
@@ -86,13 +94,16 @@ export function judgeOfficial(evidence: OfficialSiteEvidence, domain: string): B
   for (const page of evidence.pages) {
     if (page.ok) consider(page.url, page.title, "page", page.content);
   }
-  let onOfficial = 0;
-  for (const hit of evidence.search.hits) {
-    // AnySearch does not honour "site:", so only results really on the official domain count.
-    if (!isOnDomain(hit.url, evidence.officialDomain)) continue;
-    onOfficial += 1;
-    if (!vouchedBy.some((source) => source.url === hit.url)) consider(hit.url, hit.title, "search", hitText(hit));
-  }
+  const searches = evidence.searches.map((search) => {
+    let onOfficial = 0;
+    for (const hit of search.hits) {
+      // Only results really on the official domain count.
+      if (!isOnDomain(hit.url, evidence.officialDomain)) continue;
+      onOfficial += 1;
+      if (!vouchedBy.some((source) => source.url === hit.url)) consider(hit.url, hit.title, "search", hitText(hit));
+    }
+    return { query: search.query, ok: search.ok, failure: search.failure, results: search.hits.length, used: onOfficial };
+  });
 
   const homeRead = evidence.pages[0]?.ok === true;
   const result: BrandCheck["result"] =
@@ -100,7 +111,7 @@ export function judgeOfficial(evidence: OfficialSiteEvidence, domain: string): B
       ? "vouches"
       : warnedBy.length > 0
         ? "warns"
-        : homeRead && evidence.search.ok
+        : homeRead && evidence.searches.every((search) => search.ok)
           ? "silent"
           : "unreadable";
 
@@ -110,13 +121,7 @@ export function judgeOfficial(evidence: OfficialSiteEvidence, domain: string): B
     vouchedBy,
     warnedBy,
     pages: evidence.pages.map(({ url, ok, title, failure }): SitePageRead => ({ url, ok, title, failure })),
-    search: {
-      query: evidence.search.query,
-      ok: evidence.search.ok,
-      failure: evidence.search.failure,
-      results: evidence.search.hits.length,
-      used: onOfficial,
-    },
+    searches,
   };
 }
 
@@ -186,7 +191,7 @@ export function confirmBrand(
   // Not vouched for, and at least one official domain could not be checked.
   const unread = checks.filter((check) => check.result === "unreadable");
   const failure = unread
-    .flatMap((check) => [check.search.failure, check.pages[0]?.failure ?? null])
+    .flatMap((check) => [...check.searches.map((search) => search.failure), check.pages[0]?.failure ?? null])
     .find((value): value is SiteIdentityFailure => value !== null && TOOL_FAILURES.has(value));
   const official = (unread.length > 0 ? unread : checks).map((check) => check.officialDomain).join(" and ") || owner.domains.join(" and ");
   return {

@@ -88,11 +88,16 @@ export function WebsiteOwnerPanel({ owner }: { owner: WebsiteOwnerFindings }) {
                     {check.pages
                       .map((page) => (page.ok ? page.url : `${page.url} (not read)`))
                       .join(", ")}
-                    . Search “{check.search.query}”:{" "}
-                    {check.search.ok
-                      ? `${check.search.results} results, ${check.search.used} on ${check.officialDomain}`
-                      : `could not run (${check.search.failure ? STATUS_WORDS[check.search.failure] : "unknown reason"})`}
-                    .
+                    .{" "}
+                    {check.searches.map((search) => (
+                      <span key={search.query}>
+                        Search “{search.query}”:{" "}
+                        {search.ok
+                          ? `${search.results} results, ${search.used} on ${check.officialDomain}`
+                          : `could not run (${search.failure ? STATUS_WORDS[search.failure] : "unknown reason"})`}
+                        .{" "}
+                      </span>
+                    ))}
                   </span>
                 </li>
               ))}

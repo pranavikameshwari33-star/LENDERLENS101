@@ -15,7 +15,13 @@ import { applyWebsiteOwner, otherConcerns } from "../src/lib/website-owner/apply
 import { mentionsIn } from "../src/lib/website-owner/brand.ts";
 import { classifyHit, isOnDomain, mentionsDomain, ownerQueries, warningWord } from "../src/lib/website-owner/evidence.ts";
 import { chooseOwnerPages } from "../src/lib/website-owner/pages.ts";
-import { gatherOfficialEvidence, gatherOwnerEvidence } from "../src/lib/website-owner/read.ts";
+import {
+  callTimeout,
+  gatherOfficialEvidence,
+  gatherOwnerEvidence,
+  OFFICIAL_HOME_MS,
+  ownerCallTimeout,
+} from "../src/lib/website-owner/read.ts";
 import type { WebsiteOwnerFindings } from "../src/lib/website-owner/types.ts";
 import { resolveHeadline } from "../src/lib/verify/headline.ts";
 import { verify } from "../src/lib/verify/engine.ts";
@@ -41,7 +47,7 @@ interface FakeAnySearch {
   /** Results for every query, or per query. */
   readonly hits?: readonly FakeHit[] | Readonly<Record<string, readonly FakeHit[]>>;
   /** URL -> page content. Any other URL fails with `pageFailure`. */
-  readonly pages?: Readonly<Record<string, string>>;
+  readonly pages?: Readonly<Record<string, string | { readonly title: string; readonly content: string }>>;
   /** Every search fails with this; or, per query, only the queries named. */
   readonly searchFailure?: Failure | Readonly<Record<string, Failure>>;
   readonly pageFailure?: Failure;
@@ -64,10 +70,12 @@ function fakeAnySearch(fake: FakeAnySearch = {}) {
   };
   const extract = async (url: string): Promise<ExtractResult> => {
     calls.push(`extract: ${url}`);
-    const content = fake.pages?.[url];
+    const page = fake.pages?.[url];
+    const content = typeof page === "string" ? page : page?.content;
+    const title = typeof page === "string" ? null : (page?.title ?? null);
     return content === undefined
       ? { ok: false, url, failure: fake.pageFailure ?? "EXTRACT_FAILED", httpStatus: null, requestId: null }
-      : { ok: true, url, title: null, content };
+      : { ok: true, url, title, content };
   };
   return {
     calls,
@@ -315,9 +323,12 @@ describe("rule 4: owner candidates run against the RBI records", { skip: !isEnti
     );
   });
 
-  it("a site naming a bank it is not is HIGH RISK: the RBI records the bank's own website", async () => {
+  it("a site presenting itself as a bank it is not is HIGH RISK: the RBI records the bank's own website", async () => {
     const run = await check("sbi-instant-loans.in", {
-      pages: { [home("sbi-instant-loans.in")]: "A State Bank of India loan offer", [home("sbi.bank.in")]: "State Bank of India" },
+      pages: {
+        [home("sbi-instant-loans.in")]: { title: "State Bank of India — Instant Loans", content: "Apply for an instant loan." },
+        [home("sbi.bank.in")]: "State Bank of India",
+      },
     });
     assert.equal(run.owner.outcome, "impersonation");
     assert.match(run.owner.statement, /sbi\.bank\.in/);
@@ -330,7 +341,7 @@ describe("rule 4: owner candidates run against the RBI records", { skip: !isEnti
     assert.equal(run.owner.outcome, "no_owner");
     assert.deepEqual(run.owner.namesFound, []);
     // The bank itself is still found when it is named.
-    const bank = await check(SITE, { hits: [{ url: `https://${SITE}/`, title: "Loans", snippet: "Escrow with Bank of India" }] });
+    const bank = await check(SITE, { hits: [{ url: `https://${SITE}/`, title: "Loans", snippet: "This site is operated by Bank of India" }] });
     assert.deepEqual(bank.owner.namesFound, ["Bank of India"]);
   });
 
@@ -390,12 +401,13 @@ const LOOKALIKE = "kreditbee-loans.in";
 const brandSite = (domain: string) => ({ [home(domain)]: "KreditBee is operated by KrazyBee Services Limited, an NBFC." });
 
 describe("rule 5: a site tied to a company with another RBI-recorded domain", { skip: !isEntityIndexBuilt() }, () => {
-  it("reads the official domain: one search, its home page, then its About page", async () => {
+  it("reads the official domain: two searches, its home page, then its About page", async () => {
     const run = await check(BRAND, {
       pages: { ...brandSite(BRAND), [home(KRAZYBEE.domain)]: "[About us](/about-us) [Careers](/careers)" },
     });
-    assert.deepEqual(run.calls.slice(-3), [
+    assert.deepEqual(run.calls.slice(-4), [
       `search: site:${KRAZYBEE.domain} ${BRAND}`,
+      `search: ${KRAZYBEE.domain}`,
       `extract: ${home(KRAZYBEE.domain)}`,
       `extract: https://${KRAZYBEE.domain}/about-us`,
     ]);
@@ -442,7 +454,7 @@ describe("rule 5: a site tied to a company with another RBI-recorded domain", { 
       hits: { [`site:${KRAZYBEE.domain} ${BRAND}`]: [{ url: "https://www.kreditbee.in/", title: "KreditBee", snippet: "kreditbee.in by krazybee.com" }] },
     });
     assert.equal(run.owner.outcome, "impersonation");
-    assert.equal(run.owner.brandChecks[0].search.used, 0);
+    assert.equal(run.owner.brandChecks[0].searches[0].used, 0);
   });
 
   it("the official domain read and silent: HIGH RISK, possible impersonation", async () => {
@@ -522,6 +534,136 @@ describe("rule 5: a site tied to a company with another RBI-recorded domain", { 
     );
     assert.equal(mentionsIn("kreditbee.in is a scam", "kreditbee.in")[0].warns, true);
     assert.equal(mentionsIn(`scam${" ".repeat(200)}kreditbee.in`, "kreditbee.in")[0].warns, false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. Banks: an owner only where the site is presented as the bank
+// ---------------------------------------------------------------------------
+
+const MONEYVIEW = "moneyview.in";
+const WHIZDM = { name: "Whizdm Finance Private Limited", domain: "whizdmfinance.com" };
+const upiTerms = {
+  url: `https://${MONEYVIEW}/upi-terms-and-conditions`,
+  title: "UPI Terms and Conditions | Moneyview",
+  snippet: "UPI services are provided in partnership with HDFC Bank Limited, the payment service provider bank.",
+};
+
+describe("rule 6: a bank is an owner only where the site presents itself as that bank", { skip: !isEntityIndexBuilt() }, () => {
+  it("a bank named only as a UPI / payments partner is ignored: no owner, NOT VERIFIED, never HIGH RISK", async () => {
+    const run = await check(MONEYVIEW, { hits: [upiTerms] });
+    assert.equal(run.owner.outcome, "no_owner");
+    assert.deepEqual(run.owner.namesFound, []);
+    assert.equal(run.result.verdict, "gray");
+    assert.equal(run.banner.short, "NOT VERIFIED");
+  });
+
+  it("the bank partner is ignored and the non-bank company named elsewhere becomes the owner", async () => {
+    const run = await check(MONEYVIEW, {
+      hits: [
+        upiTerms,
+        { url: "https://www.ambitionbox.com/moneyview", title: "Moneyview", snippet: `${MONEYVIEW} — loans by Whizdm Finance Pvt Ltd` },
+      ],
+      pages: { [home(WHIZDM.domain)]: "Our digital lending app: [Moneyview](https://moneyview.in)" },
+    });
+    assert.equal(run.owner.owner?.name, WHIZDM.name);
+    assert.equal(run.owner.outcome, "brand_site");
+    assert.equal(run.banner.short, "LOW RISK");
+  });
+
+  it("the bank's name in the title of the site's own page makes it a candidate, unless the title is about payments", async () => {
+    const titled = await check("hdfc-loans.in", {
+      pages: { [home("hdfc-loans.in")]: { title: "HDFC Bank Limited — Personal Loans", content: "Apply now." }, [home("hdfc.bank.in")]: "HDFC Bank" },
+    });
+    assert.equal(titled.owner.owner?.name, "HDFC Bank Limited");
+    assert.equal(titled.owner.outcome, "impersonation");
+
+    const partner = await check("hdfc-loans.in", {
+      pages: { [home("hdfc-loans.in")]: { title: "HDFC Bank Limited UPI payments", content: "Apply now." } },
+    });
+    assert.equal(partner.owner.outcome, "no_owner");
+  });
+
+  it('"operated by <bank>" makes it a candidate, even in a result elsewhere; a bank name in a third-party title does not', async () => {
+    const operated = await check("hdfc-loans.in", {
+      hits: [{ url: "https://directory.example/x", title: "x", snippet: "hdfc-loans.in is operated by HDFC Bank Limited" }],
+      pages: { [home("hdfc.bank.in")]: "HDFC Bank" },
+    });
+    assert.equal(operated.owner.owner?.name, "HDFC Bank Limited");
+
+    const titled = await check("hdfc-loans.in", {
+      hits: [{ url: "https://news.example/x", title: "HDFC Bank Limited results", snippet: "hdfc-loans.in mentioned" }],
+    });
+    assert.equal(titled.owner.outcome, "no_owner");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 7. Time: one deadline for the request, 25 s for the official home page
+// ---------------------------------------------------------------------------
+
+describe("the time budget", () => {
+  it("gives a call its own limit, never past the deadline, and none with under 2 s left", () => {
+    const now = 1_000_000;
+    assert.equal(callTimeout(now + 60_000, 25_000, now), 25_000);
+    assert.equal(callTimeout(now + 12_000, 25_000, now), 12_000);
+    assert.equal(callTimeout(now + 1_500, 25_000, now), null);
+  });
+
+  it("cuts the site's own calls short when the official read would otherwise not get its 25 s", () => {
+    const now = 1_000_000;
+    assert.equal(ownerCallTimeout(now + 55_000, now), 10_000, "on time: the full 10 s");
+    assert.equal(ownerCallTimeout(now + 33_000, now), 6_000, "late: cut to leave 27 s");
+    assert.equal(ownerCallTimeout(now + 20_000, now), 4_000, "very late: never below 4 s");
+    assert.equal(ownerCallTimeout(now + 1_000, now), null, "out of time: no call");
+  });
+
+  it("reads the official home page with up to 25 s, and its searches with up to 10 s", async () => {
+    const limits: string[] = [];
+    await gatherOfficialEvidence("krazybee.com", "kreditbee.in", {
+      deadline: Date.now() + 55_000,
+      search: async (query, ms) => (limits.push(`search ${ms}`), { ok: true, query, hits: [] }),
+      extract: async (url, ms) => (limits.push(`extract ${ms}`), { ok: false, url, failure: "EXTRACT_FAILED", httpStatus: 422, requestId: null }),
+    });
+    assert.deepEqual(limits, ["search 10000", "search 10000", `extract ${OFFICIAL_HOME_MS}`]);
+  });
+
+  it("makes no call once the deadline has passed: the official site is unreadable, so NOT VERIFIED", async () => {
+    let calls = 0;
+    const evidence = await gatherOfficialEvidence("krazybee.com", "kreditbee.in", {
+      deadline: Date.now() - 1,
+      search: async (query) => (calls++, { ok: true, query, hits: [] }),
+      extract: async (url) => (calls++, { ok: true, url, title: null, content: "" }),
+    });
+    assert.equal(calls, 0);
+    assert.ok(evidence.searches.every((search) => search.failure === "TIMEOUT"));
+    assert.equal(evidence.pages[0].failure, "TIMEOUT");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 8. The official site cannot be read: its search results can still vouch
+// ---------------------------------------------------------------------------
+
+describe("rule 5, fallback: search results on the official domain", { skip: !isEntityIndexBuilt() }, () => {
+  it("official home page times out, but a result on the official domain links the site: LOW RISK, brand site", async () => {
+    const run = await check(BRAND, {
+      pages: brandSite(BRAND),
+      pageFailure: "TIMEOUT",
+      hits: { [KRAZYBEE.domain]: [{ url: "https://www.krazybee.com/our-apps", title: "Our apps", snippet: "KreditBee — www.kreditbee.in" }] },
+    });
+    assert.equal(run.owner.outcome, "brand_site");
+    assert.equal(run.owner.brandChecks[0].pages[0].ok, false);
+    assert.equal(run.owner.brandChecks[0].vouchedBy[0].url, "https://www.krazybee.com/our-apps");
+  });
+
+  it("official home page unreadable and its results on the official domain do not name the site: NOT VERIFIED", async () => {
+    const run = await check(BRAND, {
+      pages: brandSite(BRAND),
+      hits: { [KRAZYBEE.domain]: [{ url: "https://www.krazybee.com/careers", title: "Careers", snippet: "Join us" }] },
+    });
+    assert.equal(run.owner.outcome, "brand_unconfirmed");
+    assert.equal(run.owner.brandChecks[0].searches[1].used, 1);
   });
 });
 

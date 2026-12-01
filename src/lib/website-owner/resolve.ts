@@ -20,10 +20,10 @@ import { gatherOfficialEvidence, gatherOwnerEvidence } from "./read";
 import type { WebsiteOwnerFindings } from "./types";
 
 /** Gathers what AnySearch says about who owns `domain` (the site entered as `hostname`). */
-export type SiteReader = (hostname: string, domain: string) => Promise<OwnerEvidence>;
+export type SiteReader = (hostname: string, domain: string, deadline: number) => Promise<OwnerEvidence>;
 
 /** Gathers what the owner's official domain says about `domain`. */
-export type OfficialSiteReader = (officialDomain: string, domain: string) => Promise<OfficialSiteEvidence>;
+export type OfficialSiteReader = (officialDomain: string, domain: string, deadline: number) => Promise<OfficialSiteEvidence>;
 
 export interface ResolveOwnerOptions {
   /** Gathers the evidence. Defaults to AnySearch with the cache. */
@@ -32,6 +32,8 @@ export interface ResolveOwnerOptions {
   readonly readOfficialSite?: OfficialSiteReader;
   /** The request asked not to contact the website. The domain is still checked. */
   readonly skipNetwork?: boolean;
+  /** When every AnySearch call must be done (epoch ms). Defaults to 55 s from now. */
+  readonly deadline?: number;
 }
 
 export async function resolveWebsiteOwner(
@@ -49,20 +51,20 @@ export async function resolveWebsiteOwner(
     return ownerNotVerified(hostname, domain, "SKIPPED", "the website check was turned off for this request");
   }
 
-  const evidence = await (options.readSite ?? ((host: string, dom: string) => gatherOwnerEvidence(host, dom)))(
-    hostname,
-    domain,
-  );
+  const deadline = options.deadline ?? Date.now() + 55_000;
+  const readSite: SiteReader =
+    options.readSite ?? ((host, dom, until) => gatherOwnerEvidence(host, dom, { deadline: until }));
+  const evidence = await readSite(hostname, domain, deadline);
   const decided = decideOwner({ hostname, domain, evidence, lookups });
   if (decided.outcome !== "impersonation" || !decided.owner) return decided;
 
   // The owner lives at another domain: does that domain vouch for this site?
   // With the network switched off and no reader given, nothing is read and the
   // result is NOT VERIFIED (confirmBrand with no evidence).
-  const readOfficial =
+  const readOfficial: OfficialSiteReader | null =
     options.readOfficialSite ??
-    (options.skipNetwork ? null : (official: string, dom: string) => gatherOfficialEvidence(official, dom));
+    (options.skipNetwork ? null : (official, dom, until) => gatherOfficialEvidence(official, dom, { deadline: until }));
   const officials = decided.owner.domains.slice(0, MAX_OFFICIAL_DOMAINS);
-  const official = readOfficial ? await Promise.all(officials.map((name) => readOfficial(name, domain))) : [];
+  const official = readOfficial ? await Promise.all(officials.map((name) => readOfficial(name, domain, deadline))) : [];
   return confirmBrand(decided, official);
 }

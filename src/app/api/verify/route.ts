@@ -38,7 +38,10 @@ import {
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-/** A website input may search for and read the site through AnySearch: at most ~20 s, plus the checks. */
+/**
+ * A website input may search for and read the site, and its owner's official
+ * site, through AnySearch: all done within 55 s of the start (see engine.ts).
+ */
 export const maxDuration = 60;
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -113,7 +116,7 @@ async function handle(body: unknown, headers: Record<string, string>, client: st
     // the result is NOT VERIFIED rather than an error.
     const result = await verify(parsed, {
       skipWebsiteCheck: fields.skipWebsiteCheck,
-      readSite: async (hostname, domain) => {
+      readSite: async (hostname, domain, deadline) => {
         const allowance = checkRateLimit(rateLimitScope("site-read", client), SITE_READ_RATE_LIMIT);
         if (!allowance.allowed) {
           return {
@@ -121,7 +124,7 @@ async function handle(body: unknown, headers: Record<string, string>, client: st
             pages: [{ url: `https://${hostname}/`, ok: false, title: null, text: "", failure: "RATE_LIMITED" }],
           };
         }
-        return gatherOwnerEvidence(hostname, domain);
+        return gatherOwnerEvidence(hostname, domain, { deadline });
       },
     });
 

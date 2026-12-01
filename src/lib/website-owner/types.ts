@@ -95,15 +95,16 @@ export interface BrandCheck {
    *  - vouches: it names or links to this site, not as a warning;
    *  - warns: it names this site only beside a warning (fake, fraud, ...);
    *  - silent: it was read and does not name this site;
-   *  - unreadable: its home page could not be read, or the search could not run.
+   *  - unreadable: its home page could not be read, or a search could not run,
+   *    and no search result on it names this site.
    */
   readonly result: "vouches" | "warns" | "silent" | "unreadable";
   readonly vouchedBy: readonly BrandSource[];
   readonly warnedBy: readonly BrandSource[];
   /** The official site's home and About pages. */
   readonly pages: readonly SitePageRead[];
-  /** The search "site:<official domain> <this domain>"; `used` counts results on the official domain. */
-  readonly search: OwnerSearchSummary;
+  /** The searches for it (see brand.ts `officialQueries`); `used` counts results on the official domain. */
+  readonly searches: readonly OwnerSearchSummary[];
 }
 
 export interface BrandSource {
