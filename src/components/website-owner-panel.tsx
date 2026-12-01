@@ -3,19 +3,25 @@ import type { WebsiteOwnerFindings } from "@/lib/website-owner/types";
 
 import { Callout, Panel, PanelHeader } from "./ui";
 
+const linkClass =
+  "underline decoration-[var(--border-strong)] underline-offset-2 hover:text-[var(--text-secondary)]";
+
 /**
  * Who owns this website, as LenderLens worked it out: from the domain the
- * RBI records, or from the CINs and registered names printed on the site.
- * Every line here is a fact read from the RBI data or the site. No score.
+ * RBI records, or from the CINs and registered names in web search results
+ * about the domain and on the site's own pages. Every line here is a fact read
+ * from the RBI data, a search result or the site. No score.
  */
 export function WebsiteOwnerPanel({ owner }: { owner: WebsiteOwnerFindings }) {
   const read = owner.pages.filter((page) => page.ok).length;
+  const searched = owner.searches.filter((search) => search.ok).length;
   const hint =
     owner.foundBy === "domain"
-      ? `Matched from the RBI's records alone; the site itself was not read.`
-      : owner.status === "COMPLETED"
-        ? `LenderLens read ${read === 1 ? "1 page" : `${read} pages`} of ${owner.hostname} and looked for CINs and registered names.`
-        : `LenderLens tried to read ${owner.hostname}.`;
+      ? `Matched from the RBI's records alone; nothing was searched.`
+      : owner.searches.length > 0 || owner.pages.length > 0
+        ? `LenderLens ran ${searched === 1 ? "1 web search" : `${searched} web searches`} for who owns ${owner.domain}, ` +
+          `read ${read === 1 ? "1 page" : `${read} pages`} of the site, and looked for CINs and registered names.`
+        : `LenderLens did not search for ${owner.domain}.`;
   const tone = owner.verdict === "red" ? "error" : owner.verdict === "gray" ? "info" : null;
 
   return (
@@ -38,10 +44,26 @@ export function WebsiteOwnerPanel({ owner }: { owner: WebsiteOwnerFindings }) {
           </ul>
         ) : null}
 
+        {owner.sources.length > 0 ? (
+          <div>
+            <p className="eyebrow">Where the owner was found</p>
+            <ul className="mt-1.5 space-y-1">
+              {owner.sources.map((source) => (
+                <li key={`${source.url} ${source.query ?? ""}`} className="break-all text-xs leading-relaxed text-[var(--text-muted)]">
+                  <a href={source.url} target="_blank" rel="noopener noreferrer nofollow" className={linkClass}>
+                    {source.title ? `${source.title} — ${source.url}` : source.url}
+                  </a>{" "}
+                  {source.via === "page" ? "(a page of the site)" : `(search “${source.query}”)`}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
         {owner.cins.length > 0 || owner.namesFound.length > 0 ? (
           <dl className="grid gap-2 text-[0.8125rem] sm:grid-cols-2">
             <div>
-              <dt className="eyebrow">CINs on the site</dt>
+              <dt className="eyebrow">CINs found</dt>
               <dd className="mt-1 text-[var(--text-secondary)]">
                 {owner.cins.length === 0
                   ? "None"
@@ -67,6 +89,38 @@ export function WebsiteOwnerPanel({ owner }: { owner: WebsiteOwnerFindings }) {
           </dl>
         ) : null}
 
+        {owner.searches.length > 0 ? (
+          <div>
+            <p className="eyebrow">Searches</p>
+            <ul className="mt-1.5 space-y-1">
+              {owner.searches.map((search) => (
+                <li key={search.query} className="text-xs leading-relaxed text-[var(--text-muted)]">
+                  “{search.query}” —{" "}
+                  {search.ok
+                    ? `${search.results} results, ${search.used} about ${owner.domain}`
+                    : `could not run (${search.failure ? STATUS_WORDS[search.failure] : "unknown reason"})`}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {owner.warnings.length > 0 ? (
+          <div>
+            <p className="eyebrow">Results that warn about this site (not used)</p>
+            <ul className="mt-1.5 space-y-1">
+              {owner.warnings.map((warning) => (
+                <li key={warning.url} className="break-all text-xs leading-relaxed text-[var(--text-muted)]">
+                  <a href={warning.url} target="_blank" rel="noopener noreferrer nofollow" className={linkClass}>
+                    {warning.title ? `${warning.title} — ${warning.url}` : warning.url}
+                  </a>{" "}
+                  (says “{warning.word}”)
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
         {owner.pages.length > 0 ? (
           <div>
             <p className="eyebrow">Pages read</p>
@@ -74,12 +128,7 @@ export function WebsiteOwnerPanel({ owner }: { owner: WebsiteOwnerFindings }) {
               {owner.pages.map((page) => (
                 <li key={page.url} className="break-all text-xs leading-relaxed text-[var(--text-muted)]">
                   {page.ok ? (
-                    <a
-                      href={page.url}
-                      target="_blank"
-                      rel="noopener noreferrer nofollow"
-                      className="underline decoration-[var(--border-strong)] underline-offset-2 hover:text-[var(--text-secondary)]"
-                    >
+                    <a href={page.url} target="_blank" rel="noopener noreferrer nofollow" className={linkClass}>
                       {page.title ? `${page.title} — ${page.url}` : page.url}
                     </a>
                   ) : (

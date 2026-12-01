@@ -1,18 +1,17 @@
 /**
  * Which pages of a site to read for its owner: the home page, then up to four
- * same-site pages it links to as About, Privacy, Terms, Contact or Grievance,
- * at most one of each. These are the pages a company prints its legal name
- * and CIN on. Pure.
+ * same-site pages it links to as About, Privacy, Terms or Contact, at most one
+ * of each. These are the pages a company prints its legal name and CIN on.
+ * Pure.
  */
 
 import type { PageLink } from "../site-identity/evaluate";
 
 export const OWNER_PAGE_CATEGORIES: readonly (readonly [string, RegExp])[] = [
-  ["grievance", /grievance|nodal[- ]?officer|complaint/i],
-  ["contact", /contact|reach[- ]?us/i],
   ["about", /about|who[- ]?we[- ]?are|our[- ]?company/i],
-  ["terms", /terms|conditions|t-?and-?c/i],
   ["privacy", /privacy/i],
+  ["terms", /terms|conditions|t-?and-?c/i],
+  ["contact", /contact|reach[- ]?us/i],
 ];
 
 export const MAX_OWNER_EXTRA_PAGES = 4;

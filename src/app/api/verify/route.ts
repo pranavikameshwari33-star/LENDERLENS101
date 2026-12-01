@@ -8,7 +8,8 @@ import {
   SITE_READ_RATE_LIMIT,
   VERIFY_RATE_LIMIT,
 } from "@/lib/security/rate-limit";
-import { readOwnerPages } from "@/lib/website-owner/read";
+import { ownerQueries } from "@/lib/website-owner/evidence";
+import { gatherOwnerEvidence } from "@/lib/website-owner/read";
 import { recordVerification } from "@/lib/audit/record";
 import { verify, VerificationUnavailableError } from "@/lib/verify/engine";
 import {
@@ -37,7 +38,7 @@ import {
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-/** A website input may read the site through AnySearch: at most ~20 s, plus the checks. */
+/** A website input may search for and read the site through AnySearch: at most ~20 s, plus the checks. */
 export const maxDuration = 60;
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -112,12 +113,15 @@ async function handle(body: unknown, headers: Record<string, string>, client: st
     // the result is NOT VERIFIED rather than an error.
     const result = await verify(parsed, {
       skipWebsiteCheck: fields.skipWebsiteCheck,
-      readSite: async (hostname) => {
+      readSite: async (hostname, domain) => {
         const allowance = checkRateLimit(rateLimitScope("site-read", client), SITE_READ_RATE_LIMIT);
         if (!allowance.allowed) {
-          return [{ url: `https://${hostname}/`, ok: false, title: null, text: "", failure: "RATE_LIMITED" }];
+          return {
+            searches: ownerQueries(domain).map((query) => ({ query, ok: false, failure: "RATE_LIMITED", hits: [] })),
+            pages: [{ url: `https://${hostname}/`, ok: false, title: null, text: "", failure: "RATE_LIMITED" }],
+          };
         }
-        return readOwnerPages(hostname);
+        return gatherOwnerEvidence(hostname, domain);
       },
     });
 

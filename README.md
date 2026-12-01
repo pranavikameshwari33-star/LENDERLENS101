@@ -433,7 +433,7 @@ Copy `.env.example` to `.env.local`. Nothing in `.env.example` is a real secret.
 | `DATABASE_URL` | optional | **server only** | `postgres://user[:password]@host:5432/db`. Only for the durable store, the model registry and the audit log. Verification works without it. With no password in the URL, `PGPASSWORD` is used. `server-only` makes a client import a build error. **Never commit the password.** |
 | `RATE_LIMIT_PEPPER` | recommended | server | ≥16 chars. Without it a random per-process value is used and `/api/health` says so. Also peppers the lender-name digest in the audit log. **Never commit it.** |
 | `WHOIS_API_KEY` | optional | server | Enables the domain-age signal. Absent, the signal reports itself unavailable and everything else is unaffected. |
-| `ANYSEARCH_API_KEY` | optional | **server only** | Lets LenderLens read a lender's website through AnySearch (`POST /v1/extract`), with no AI model. **Website input** (no name or CIN): when the domain is not an RBI-recorded e-mail domain, the home page and up to four About / Privacy / Terms / Contact / Grievance pages are read, and the CINs and exact registered names on them decide the owner. Without the key, or when the read fails, the result is NOT VERIFIED. **Name or CIN input**: up to three pages are compared with the matched record; this can confirm a match or lower GREEN, never raise a verdict. No `NEXT_PUBLIC_` variant. **Never commit it.** |
+| `ANYSEARCH_API_KEY` | optional | **server only** | Lets LenderLens search the web and read a lender's website through AnySearch (`POST /v1/search`, `POST /v1/extract`), with no AI model. **Website input** (no name or CIN): when the domain is not an RBI-recorded e-mail domain, three searches ("who owns &lt;domain&gt;", "&lt;domain&gt; company", "&lt;domain&gt; operated by") are run and the home page and up to four About / Privacy / Terms / Contact pages are read; the CINs and exact registered names in results about the domain (on it, or mentioning it, and not warning about it) decide the owner. Owner in RBI records → LOW RISK; owner with a different domain on record → HIGH RISK (possible impersonation); no owner, or not in RBI records → NOT VERIFIED. Without the key, or when AnySearch fails, the result is NOT VERIFIED. At most 8 AnySearch calls per check. **Name or CIN input**: up to three pages are compared with the matched record; this can confirm a match or lower GREEN, never raise a verdict. No `NEXT_PUBLIC_` variant. **Never commit it.** |
 | `WHOIS_API_PROVIDER` | optional | server | Defaults to `whoisxmlapi`. |
 
 ---
@@ -513,12 +513,17 @@ Stated plainly, because a risk tool that overstates itself is a risk in its own 
 10. **LenderLens is not affiliated with the Reserve Bank of India,** gives no financial advice, and
     cannot certify that any lender is safe.
 11. **A website input can only catch impersonation of a lender that has a domain on file.** For a
-    website with no name or CIN, LenderLens names the site's owner from its own pages and
-    checks that the RBI records no other domain for it. 5,742 of the 8,561 registered NBFCs gave
-    the RBI only a free-mail address. A site that copies the name and CIN of one of those comes
-    out LOW RISK, because nothing in the RBI data says where that company lives on the web.
+    website with no name or CIN, LenderLens names the site's owner from web search results about
+    the domain and from the site's own pages, and checks that the RBI records no other domain for
+    it. 5,742 of the 8,561 registered NBFCs gave the RBI only a free-mail address. A site that
+    copies the name and CIN of one of those, or that a third-party page ties to one, comes out
+    LOW RISK, because nothing in the RBI data says where that company lives on the web.
 12. **Banks are recorded under their new `.bank.in` domains.** A bank site still served from its
     old domain, if it names the bank, is reported as a possible impersonation.
+13. **A lender trading under a second domain reads as a possible impersonation.** When the owner
+    found for a site has a different domain on record with the RBI, the site is HIGH RISK, even if
+    it is that company's own second brand: kreditbee.in, operated by Krazybee Services Limited
+    (RBI-recorded domain krazybee.com), is reported this way.
 
 ---
 

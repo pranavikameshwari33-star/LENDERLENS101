@@ -44,6 +44,26 @@ export function canonicalName(value: string): string {
   return canonicalTokens(value).join(" ");
 }
 
+/**
+ * Names of regulators, which every lender's text cites ("registered with the
+ * Reserve Bank of India") and which are not records in the RBI's lists. They
+ * contain the name of a bank that is ("Bank of India"), so they are blanked
+ * out before a text is scanned for registered names.
+ */
+const REGULATOR_NAMES: readonly (readonly string[])[] = [canonicalTokens("Reserve Bank of India")];
+
+function maskRegulatorNames(tokens: string[]): string[] {
+  const masked = [...tokens];
+  for (const name of REGULATOR_NAMES) {
+    for (let start = 0; start + name.length <= masked.length; start += 1) {
+      if (name.every((token, i) => masked[start + i] === token)) {
+        for (let i = 0; i < name.length; i += 1) masked[start + i] = "\u0000";
+      }
+    }
+  }
+  return masked;
+}
+
 // ---------------------------------------------------------------------------
 // The lookups
 // ---------------------------------------------------------------------------
@@ -124,7 +144,7 @@ export function buildOwnerLookups(entities: readonly IndexedEntity[]): OwnerLook
     recordsNamedIn(text) {
       // Every run of 1..longestName words is looked up whole, so a name is only
       // ever found as a complete, exact name.
-      const tokens = canonicalTokens(text);
+      const tokens = maskRegulatorNames(canonicalTokens(text));
       const found: IndexedEntity[] = [];
       for (let start = 0; start < tokens.length; start += 1) {
         let candidate = "";

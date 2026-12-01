@@ -1,24 +1,35 @@
 import "server-only";
 
 /**
- * Read a website's home page and up to four owner pages through AnySearch.
+ * Gather what AnySearch can say about who owns a website:
  *
- * Time budget: the home page (one AnySearch timeout, 10 s), then the chosen
- * pages in parallel (one more), so at most about 20 s. A completed read, and
- * an exhausted quota, are cached per host for 30 minutes; a timeout or a
- * network error is not, so the next attempt is a real one.
+ *   - three web searches (see `ownerQueries`), and
+ *   - the site's home page, then up to four of its About, Privacy, Terms and
+ *     Contact pages, read with extract.
+ *
+ * Time budget: the searches and the home page run together (one AnySearch
+ * timeout, 10 s), then the chosen pages in parallel (one more), so at most
+ * about 20 s and eight AnySearch calls. A gathering in which every search
+ * answered, and one stopped by an exhausted quota, are cached per host for 30
+ * minutes; a timeout or a network error is not, so the next attempt is real.
  *
  * The AnySearch client never reads or logs an error body (see anysearch.ts).
  */
 
-import { extractPage, type ExtractResult } from "../site-identity/anysearch";
+import {
+  extractPage,
+  searchWeb,
+  type ExtractResult,
+  type SearchResult,
+} from "../site-identity/anysearch";
 import { extractLinks, pageText, type ReadPage } from "../site-identity/evaluate";
+import { ownerQueries, type EvidenceSearch, type OwnerEvidence } from "./evidence";
 import { chooseOwnerPages } from "./pages";
 
 const CACHE_TTL_MS = 30 * 60_000;
 const CACHE_MAX_ENTRIES = 200;
 
-const cache = new Map<string, { readonly expiresAt: number; readonly pages: readonly ReadPage[] }>();
+const cache = new Map<string, { readonly expiresAt: number; readonly evidence: OwnerEvidence }>();
 
 function toReadPage(result: ExtractResult): ReadPage {
   return result.ok
@@ -26,42 +37,60 @@ function toReadPage(result: ExtractResult): ReadPage {
     : { url: result.url, ok: false, title: null, text: "", failure: result.failure };
 }
 
-function cacheable(pages: readonly ReadPage[]): boolean {
-  const home = pages[0];
-  return home !== undefined && (home.ok || home.failure === "QUOTA_EXCEEDED");
+function toEvidenceSearch(result: SearchResult): EvidenceSearch {
+  return result.ok
+    ? { query: result.query, ok: true, failure: null, hits: result.hits }
+    : { query: result.query, ok: false, failure: result.failure, hits: [] };
 }
 
-export interface ReadSiteOptions {
-  /** Injected in tests. Defaults to AnySearch. */
+function cacheable(evidence: OwnerEvidence): boolean {
+  const failures = [...evidence.searches.map((search) => search.failure), evidence.pages[0]?.failure ?? null];
+  return failures.includes("QUOTA_EXCEEDED") || evidence.searches.every((search) => search.ok);
+}
+
+export interface GatherOptions {
+  /** Injected in tests. Default to AnySearch. */
+  readonly search?: (query: string) => Promise<SearchResult>;
   readonly extract?: (url: string) => Promise<ExtractResult>;
   readonly useCache?: boolean;
 }
 
-export async function readOwnerPages(hostname: string, options: ReadSiteOptions = {}): Promise<readonly ReadPage[]> {
-  const useCache = options.useCache ?? options.extract === undefined;
+/**
+ * @param hostname the site as entered (its pages are read here)
+ * @param domain its registrable domain (what is searched for)
+ */
+export async function gatherOwnerEvidence(
+  hostname: string,
+  domain: string,
+  options: GatherOptions = {},
+): Promise<OwnerEvidence> {
+  const useCache = options.useCache ?? (options.extract === undefined && options.search === undefined);
+  const key = `${hostname} ${domain}`;
   if (useCache) {
-    const hit = cache.get(hostname);
-    if (hit && hit.expiresAt > Date.now()) return hit.pages;
-    if (hit) cache.delete(hostname);
+    const hit = cache.get(key);
+    if (hit && hit.expiresAt > Date.now()) return hit.evidence;
+    if (hit) cache.delete(key);
   }
 
+  const search = options.search ?? ((query: string) => searchWeb(query));
   const extract = options.extract ?? ((url: string) => extractPage(url));
   const homeUrl = `https://${hostname}/`;
-  const home = await extract(homeUrl);
-  const pages: ReadPage[] = [toReadPage(home)];
 
+  const [searches, home] = await Promise.all([Promise.all(ownerQueries(domain).map(search)), extract(homeUrl)]);
+  const pages: ReadPage[] = [toReadPage(home)];
   if (home.ok) {
     const chosen = chooseOwnerPages(extractLinks(home.content, homeUrl, hostname), homeUrl);
     const results = await Promise.all(chosen.map((link) => extract(link.url)));
     pages.push(...results.map(toReadPage));
   }
 
-  if (useCache && cacheable(pages)) {
+  const evidence: OwnerEvidence = { searches: searches.map(toEvidenceSearch), pages };
+  if (useCache && cacheable(evidence)) {
     if (cache.size >= CACHE_MAX_ENTRIES) {
       const oldest = cache.keys().next();
       if (!oldest.done) cache.delete(oldest.value);
     }
-    cache.set(hostname, { expiresAt: Date.now() + CACHE_TTL_MS, pages });
+    cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, evidence });
   }
-  return pages;
+  return evidence;
 }

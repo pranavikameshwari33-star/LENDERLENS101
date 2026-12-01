@@ -9,8 +9,9 @@
  *   - a concern from them (a medium, high or critical signal about the
  *     website, the e-mail, the loan terms or what the lender asked for) keeps
  *     a LOW RISK owner finding at CAUTION;
- *   - NOT VERIFIED (the site could not be read) stays NOT VERIFIED, unless
- *     those checks already found cause for caution.
+ *   - NOT VERIFIED (the check could not run, or found no owner in RBI
+ *     records) stays NOT VERIFIED, unless those checks already found cause
+ *     for caution.
  *
  * Pure.
  */
@@ -65,7 +66,9 @@ function actionsFor(owner: WebsiteOwnerFindings, verdict: Verdict): string[] {
         "Run the check again in a few minutes.",
         "If you know the lender's name or CIN, enter it: the RBI lists can then be searched directly.",
       ];
-    default:
+    case "no_owner":
+    case "owner_not_in_rbi":
+    case "ambiguous":
       return [
         "Do not send money or documents until you know which RBI-registered company you are dealing with.",
         "Ask the lender for its CIN and run this check again with it.",
@@ -88,11 +91,13 @@ export function applyWebsiteOwner(result: VerificationResult, owner: WebsiteOwne
   const summary =
     owner.verdict === "green"
       ? capped
-        ? "The company named on this website is in the RBI's records, but other checks found something to be careful about."
+        ? "The company that owns this website is in the RBI's records, but other checks found something to be careful about."
         : "The company that owns this website is in the RBI's records. That is a check on the company, not a guarantee about every offer made in its name."
       : owner.verdict === "red"
-        ? "LenderLens could not tie this website to an RBI-registered lender it can trust. Treat it as high risk."
-        : "LenderLens could not read the website, so it could not check who owns it. This is not a finding against the lender.";
+        ? "This website is tied to an RBI-registered company that the RBI records at a different address. Treat it as high risk."
+        : owner.outcome === "not_verified"
+          ? "LenderLens could not run the check of who owns this website. This is not a finding against the lender."
+          : "LenderLens could not find an owner for this website in the RBI's records. That is not a finding against it, but nothing here shows it is an RBI-registered lender.";
 
   const matrix = result.matrix.map((row) =>
     row.key === "regulatory"
@@ -104,8 +109,10 @@ export function applyWebsiteOwner(result: VerificationResult, owner: WebsiteOwne
                 ? "Matched by domain"
                 : "Owner found in RBI records"
               : owner.verdict === "red"
-                ? "Owner not verified"
-                : "Not checked",
+                ? "Possible impersonation"
+                : owner.outcome === "not_verified"
+                  ? "Not checked"
+                  : "Owner not found in RBI records",
           tone: TONE[owner.verdict],
           evidence: statement,
         }

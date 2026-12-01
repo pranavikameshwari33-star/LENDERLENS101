@@ -40,8 +40,9 @@ export interface EngineOptions {
   /** Skip the outbound HTTP request to the lender's site, and reading it through AnySearch. */
   readonly skipWebsiteCheck?: boolean;
   /**
-   * Reads a website's pages for the owner check (website inputs only).
-   * Defaults to AnySearch; the API route passes a rate-limited one, tests a fake.
+   * Gathers what AnySearch says about who owns a website: searches and the
+   * site's own pages (website inputs only). Defaults to AnySearch; the API
+   * route passes a rate-limited one, tests a fake.
    */
   readonly readSite?: SiteReader;
 }
@@ -235,7 +236,7 @@ export async function verify(
 
   // --- a website input: who owns the site? ----------------------------------
   // With only a URL there is no company to look up, so the owner is worked out
-  // first (RBI-recorded domain, else the site's own pages) and decides the
+  // first (RBI-recorded domain, else AnySearch: searches and the site's own pages) and decides the
   // verdict. Skipped when the other checks already made it HIGH RISK, or when
   // the RBI data itself already identified the site.
   if (isWebsiteInput(input) && result.verdict !== "red" && !identifiedByRbiData(result)) {
