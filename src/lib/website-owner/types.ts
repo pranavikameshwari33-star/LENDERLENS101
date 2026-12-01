@@ -136,6 +136,10 @@ export interface WebsiteOwnerFindings {
   /** The checks of the owner's official domains. Empty unless the owner has a domain other than this one. */
   readonly brandChecks: readonly BrandCheck[];
   readonly pages: readonly SitePageRead[];
+  /** When the finding was worked out (ISO time). */
+  readonly checkedAt?: string;
+  /** The finding was reused from an earlier check of the same site, within 24 hours. */
+  readonly fromCache?: boolean;
   /** The one sentence that states the finding. */
   readonly statement: string;
   /** Supporting sentences, safe to show. */

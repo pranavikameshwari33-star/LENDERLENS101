@@ -8,13 +8,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { isEntityIndexBuilt } from "../src/lib/index/store.ts";
+import { isEntityIndexBuilt, loadEntityIndex } from "../src/lib/index/store.ts";
 import { registrableDomain } from "../src/lib/normalize.ts";
 import { searchWeb, type ExtractResult, type SearchResult } from "../src/lib/site-identity/anysearch.ts";
 import { applyWebsiteOwner, otherConcerns } from "../src/lib/website-owner/apply.ts";
 import { mentionsIn } from "../src/lib/website-owner/brand.ts";
+import { cachedOwner, forgetOwners, rememberOwner, VERDICT_TTL_MS } from "../src/lib/website-owner/cache.ts";
 import { classifyHit, isOnDomain, mentionsDomain, ownerQueries, warningWord } from "../src/lib/website-owner/evidence.ts";
-import { chooseOwnerPages } from "../src/lib/website-owner/pages.ts";
+import { chooseLendingAppsPage, chooseOwnerPages } from "../src/lib/website-owner/pages.ts";
 import {
   callTimeout,
   gatherOfficialEvidence,
@@ -664,6 +665,118 @@ describe("rule 5, fallback: search results on the official domain", { skip: !isE
     });
     assert.equal(run.owner.outcome, "brand_unconfirmed");
     assert.equal(run.owner.brandChecks[0].searches[1].used, 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 9. The official lending-service-providers / digital-lending-apps page
+// ---------------------------------------------------------------------------
+
+/** moneyview.in, tied to Whizdm Finance by a result elsewhere; Whizdm's RBI domain is whizdmfinance.com. */
+const tiedToWhizdm = [{ url: "https://www.ambitionbox.com/moneyview", title: "Moneyview", snippet: "moneyview.in — loans by Whizdm Finance Pvt Ltd" }];
+const LSP_PAGE = "https://whizdmfinance.com/lending-service-providers";
+const LSP_LIST = "Lending Service Provider: Moneyview. Digital Lending App: Moneyview. Website: https://moneyview.in";
+
+describe("rule 5: the official site's lending-service-providers page", { skip: !isEntityIndexBuilt() }, () => {
+  it("is read when the official home page links it, and its listing vouches for the brand site", async () => {
+    const run = await check("moneyview.in", {
+      hits: tiedToWhizdm,
+      pages: {
+        [home("whizdmfinance.com")]: "Whizdm Finance. [About us](/about-us) [Lending Service Providers](/lending-service-providers)",
+        [LSP_PAGE]: LSP_LIST,
+      },
+    });
+    assert.ok(run.calls.includes(`extract: ${LSP_PAGE}`));
+    assert.ok(run.calls.includes("extract: https://whizdmfinance.com/about-us"));
+    assert.equal(run.owner.outcome, "brand_site");
+    assert.equal(run.banner.line, "Brand site of Whizdm Finance Private Limited, confirmed by whizdmfinance.com.");
+    assert.equal(run.owner.brandChecks[0].vouchedBy[0].url, LSP_PAGE);
+  });
+
+  it("is found through a search result on the official domain when the home page cannot be read", async () => {
+    const run = await check("moneyview.in", {
+      hits: {
+        "who owns moneyview.in": tiedToWhizdm,
+        "whizdmfinance.com": [{ url: LSP_PAGE, title: "Lending Service Providers", snippet: "Moneyview is India's most trusted digital platform" }],
+      },
+      pages: { [LSP_PAGE]: LSP_LIST },
+    });
+    assert.ok(run.calls.includes(`extract: ${LSP_PAGE}`));
+    assert.equal(run.owner.outcome, "brand_site");
+  });
+
+  it("names the page by its link: LSPs, digital lending apps, lending partners; never a file", () => {
+    const pick = (url: string, label = "") => chooseLendingAppsPage([{ url, label }], "https://x.in/")?.url ?? null;
+    assert.equal(pick("https://x.in/lending-service-providers"), "https://x.in/lending-service-providers");
+    assert.equal(pick("https://x.in/list-of-lsp/"), "https://x.in/list-of-lsp/");
+    assert.equal(pick("https://x.in/dla"), "https://x.in/dla");
+    assert.equal(pick("https://x.in/p/1", "Our Digital Lending Apps"), "https://x.in/p/1");
+    assert.equal(pick("https://x.in/our-lending-partners"), "https://x.in/our-lending-partners");
+    assert.equal(pick("https://x.in/lsp-list.pdf"), null);
+    assert.equal(pick("https://x.in/careers"), null);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 10. Each website's finding is kept for 24 hours
+// ---------------------------------------------------------------------------
+
+describe("the 24-hour owner cache", { skip: !isEntityIndexBuilt() }, () => {
+  const cached = async (website: string, fake: FakeAnySearch) => {
+    const anySearch = fakeAnySearch(fake);
+    const result = await verify(parseVerificationRequest({ website }), {
+      skipWebsiteCheck: true,
+      readSite: anySearch.readSite,
+      readOfficialSite: anySearch.readOfficialSite,
+      cacheWebsiteOwner: true,
+    });
+    return { owner: result.websiteOwner!, calls: anySearch.calls, banner: resolveHeadline(result, null) };
+  };
+
+  it("gives the same site the same answer, with no AnySearch call the second time", async () => {
+    forgetOwners(loadEntityIndex());
+    const named = { hits: [{ url: `https://cache-one.in/`, title: "Home", snippet: TWENTIETH.name }] };
+    const first = await cached("cache-one.in", named);
+    assert.equal(first.owner.outcome, "owner_found");
+    assert.equal(first.owner.fromCache, false);
+    assert.ok(first.calls.length > 0);
+
+    // The search results have changed, but the answer has not.
+    const second = await cached("cache-one.in", {});
+    assert.equal(second.owner.outcome, "owner_found");
+    assert.equal(second.owner.fromCache, true);
+    assert.equal(second.owner.checkedAt, first.owner.checkedAt);
+    assert.deepEqual(second.calls, []);
+    assert.equal(second.banner.line, first.banner.line);
+  });
+
+  it("does not keep a check that AnySearch could not finish", async () => {
+    forgetOwners(loadEntityIndex());
+    const failed = await cached("cache-two.in", { searchFailure: "QUOTA_EXCEEDED", pageFailure: "QUOTA_EXCEEDED" });
+    assert.equal(failed.owner.outcome, "not_verified");
+    const again = await cached("cache-two.in", { hits: [{ url: `https://cache-two.in/`, title: "Home", snippet: TWENTIETH.name }] });
+    assert.equal(again.owner.fromCache, false);
+    assert.equal(again.owner.outcome, "owner_found");
+  });
+
+  it("keeps a finding for 24 hours, then forgets it", () => {
+    const index = loadEntityIndex();
+    forgetOwners(index);
+    const findings = { status: "COMPLETED", outcome: "no_owner" } as unknown as WebsiteOwnerFindings;
+    const t0 = 1_000_000;
+    rememberOwner(index, "cache-three.in", findings, t0);
+    assert.equal(cachedOwner(index, "cache-three.in", t0 + VERDICT_TTL_MS - 1), findings);
+    assert.equal(cachedOwner(index, "cache-three.in", t0 + VERDICT_TTL_MS), null);
+    rememberOwner(index, "cache-four.in", { ...findings, status: "TIMEOUT" } as unknown as WebsiteOwnerFindings, t0);
+    assert.equal(cachedOwner(index, "cache-four.in", t0), null);
+  });
+
+  it("is off when readers are injected, unless asked for", async () => {
+    forgetOwners(loadEntityIndex());
+    const named = { hits: [{ url: `https://cache-five.in/`, title: "Home", snippet: TWENTIETH.name }] };
+    await check("cache-five.in", named);
+    const second = await check("cache-five.in", {});
+    assert.equal(second.owner.outcome, "no_owner");
   });
 });
 

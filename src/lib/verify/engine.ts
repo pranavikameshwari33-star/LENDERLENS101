@@ -47,6 +47,11 @@ export interface EngineOptions {
   readonly readSite?: SiteReader;
   /** Reads the owner's official domain for the brand-site check. Defaults to AnySearch; tests pass a fake. */
   readonly readOfficialSite?: OfficialSiteReader;
+  /**
+   * Reuse a website's owner finding from the last 24 hours, and keep new ones
+   * (website-owner/cache.ts). Defaults to on unless a reader is injected.
+   */
+  readonly cacheWebsiteOwner?: boolean;
 }
 
 /** From the start of a verification, the time by which every AnySearch call for a website input is done. */
@@ -248,6 +253,7 @@ export async function verify(
     const owner = await resolveWebsiteOwner(input.hostname!, index, {
       readSite: options.readSite,
       readOfficialSite: options.readOfficialSite,
+      useCache: options.cacheWebsiteOwner,
       // The route allows 60 s; AnySearch must be done well inside that.
       deadline: startedAt + WEBSITE_OWNER_BUDGET_MS,
       skipNetwork: options.skipWebsiteCheck === true,

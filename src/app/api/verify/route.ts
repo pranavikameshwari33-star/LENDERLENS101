@@ -116,6 +116,8 @@ async function handle(body: unknown, headers: Record<string, string>, client: st
     // the result is NOT VERIFIED rather than an error.
     const result = await verify(parsed, {
       skipWebsiteCheck: fields.skipWebsiteCheck,
+      // A site's owner finding is reused for 24 hours; a cached one costs no AnySearch call.
+      cacheWebsiteOwner: true,
       readSite: async (hostname, domain, deadline) => {
         const allowance = checkRateLimit(rateLimitScope("site-read", client), SITE_READ_RATE_LIMIT);
         if (!allowance.allowed) {

@@ -7,12 +7,14 @@ import "server-only";
  * nothing is AnySearch asked (through `readSite`: three searches and the
  * site's own pages, see read.ts). When the owner found has another domain on
  * record, that official domain is read to see whether it vouches for this site
- * (through `readOfficialSite`, see brand.ts).
+ * (through `readOfficialSite`, see brand.ts). A completed finding is kept for
+ * 24 hours (cache.ts), so the same site gives the same answer.
  */
 
 import type { EntityIndex } from "../index/store";
 import { registrableDomain } from "../normalize";
 import { confirmBrand, MAX_OFFICIAL_DOMAINS, type OfficialSiteEvidence } from "./brand";
+import { cachedOwner, rememberOwner } from "./cache";
 import { decideOwner, ownerByDomain, ownerNotVerified } from "./decide";
 import type { OwnerEvidence } from "./evidence";
 import { ownerLookupsFor } from "./lookups";
@@ -34,6 +36,12 @@ export interface ResolveOwnerOptions {
   readonly skipNetwork?: boolean;
   /** When every AnySearch call must be done (epoch ms). Defaults to 55 s from now. */
   readonly deadline?: number;
+  /**
+   * Reuse a finding for this site from the last 24 hours, and keep this one
+   * (see cache.ts). Defaults to on with the real AnySearch readers, off when
+   * readers are injected.
+   */
+  readonly useCache?: boolean;
 }
 
 export async function resolveWebsiteOwner(
@@ -45,10 +53,21 @@ export async function resolveWebsiteOwner(
   const lookups = ownerLookupsFor(index);
 
   const byDomain = ownerByDomain(hostname, domain, lookups);
-  if (byDomain) return byDomain;
+  if (byDomain) return { ...byDomain, checkedAt: new Date().toISOString() };
+
+  const useCache = options.useCache ?? (options.readSite === undefined && options.readOfficialSite === undefined);
+  if (useCache) {
+    const kept = cachedOwner(index, hostname);
+    if (kept) return { ...kept, fromCache: true };
+  }
+  const finish = (findings: WebsiteOwnerFindings): WebsiteOwnerFindings => {
+    const stamped = { ...findings, checkedAt: new Date().toISOString(), fromCache: false };
+    if (useCache) rememberOwner(index, hostname, stamped);
+    return stamped;
+  };
 
   if (options.skipNetwork && !options.readSite) {
-    return ownerNotVerified(hostname, domain, "SKIPPED", "the website check was turned off for this request");
+    return finish(ownerNotVerified(hostname, domain, "SKIPPED", "the website check was turned off for this request"));
   }
 
   const deadline = options.deadline ?? Date.now() + 55_000;
@@ -56,7 +75,7 @@ export async function resolveWebsiteOwner(
     options.readSite ?? ((host, dom, until) => gatherOwnerEvidence(host, dom, { deadline: until }));
   const evidence = await readSite(hostname, domain, deadline);
   const decided = decideOwner({ hostname, domain, evidence, lookups });
-  if (decided.outcome !== "impersonation" || !decided.owner) return decided;
+  if (decided.outcome !== "impersonation" || !decided.owner) return finish(decided);
 
   // The owner lives at another domain: does that domain vouch for this site?
   // With the network switched off and no reader given, nothing is read and the
@@ -66,5 +85,5 @@ export async function resolveWebsiteOwner(
     (options.skipNetwork ? null : (official, dom, until) => gatherOfficialEvidence(official, dom, { deadline: until }));
   const officials = decided.owner.domains.slice(0, MAX_OFFICIAL_DOMAINS);
   const official = readOfficial ? await Promise.all(officials.map((name) => readOfficial(name, domain, deadline))) : [];
-  return confirmBrand(decided, official);
+  return finish(confirmBrand(decided, official));
 }

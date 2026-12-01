@@ -187,6 +187,13 @@ export function WebsiteOwnerPanel({ owner }: { owner: WebsiteOwnerFindings }) {
           </div>
         ) : null}
 
+        {owner.fromCache && owner.checkedAt ? (
+          <p className="text-xs text-[var(--text-muted)]">
+            Worked out at {owner.checkedAt.slice(0, 16).replace("T", " ")} UTC and reused: LenderLens keeps a
+            website&apos;s result for 24 hours, so the same site gets the same answer.
+          </p>
+        ) : null}
+
         {owner.status !== "COMPLETED" ? (
           <p className="text-xs text-[var(--text-muted)]">Status: {owner.status}</p>
         ) : null}

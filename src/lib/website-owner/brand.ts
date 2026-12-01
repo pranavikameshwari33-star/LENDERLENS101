@@ -5,6 +5,8 @@
  * RBI, the site is either that company's own brand site (KreditBee at
  * kreditbee.in, run by Krazybee Services Limited, RBI domain krazybee.com) or
  * an impersonation. The official domain settles it: its home and About pages,
+ * its lending-service-providers / digital-lending-apps page (where a regulated
+ * lender must list the apps and sites lending in its name),
  * and the search results that are really on the official domain (from two
  * searches, see `officialQueries`), are checked for this domain. The search
  * results count whether or not the home page could be read, so an official
@@ -46,7 +48,7 @@ export interface OfficialSiteEvidence {
   readonly officialDomain: string;
   /** The searches of `officialQueries`, in order. */
   readonly searches: readonly EvidenceSearch[];
-  /** The official home page first, then its About page if it links one. */
+  /** The official home page first, then its About and lending-apps pages when found. */
   readonly pages: readonly OfficialPage[];
 }
 

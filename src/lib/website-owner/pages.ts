@@ -47,3 +47,24 @@ export function chooseAboutPage(links: readonly PageLink[], homeUrl: string): Pa
     ) ?? null
   );
 }
+
+/**
+ * The page where a regulated lender lists its lending service providers and
+ * digital lending apps (the RBI's Digital Lending Directions require one), or
+ * its lending partners. This is where an operator names its brand sites.
+ */
+export const LENDING_APPS_PAGE =
+  /lending[-_ ]?service[-_ ]?providers?|\blsps?\b|digital[-_ ]?lending|\bdlas?\b|lending[-_ ]?apps?|lending[-_ ]?partners?|our[-_ ]?apps?/i;
+
+/** The one lending-service-providers / digital-lending-apps page a site links to, if any. */
+export function chooseLendingAppsPage(links: readonly PageLink[], homeUrl: string): PageLink | null {
+  const home = new URL(homeUrl).toString();
+  return (
+    links.find(
+      (link) =>
+        link.url !== home &&
+        !SKIPPED_FILES.test(link.url) &&
+        LENDING_APPS_PAGE.test(`${new URL(link.url).pathname} ${link.label}`),
+    ) ?? null
+  );
+}

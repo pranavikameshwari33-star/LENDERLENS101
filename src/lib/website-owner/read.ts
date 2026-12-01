@@ -18,7 +18,7 @@ import "server-only";
  * site's own calls short if the request is already late. So:
  *   site: searches and home page together, then the chosen pages: 2 x 10 s;
  *   official domain: two searches and the home page together (home up to
- *   25 s), then its About page with whatever time is left.
+ *   25 s), then its About and lending-apps pages with whatever time is left.
  *
  * A gathering in which every search answered, and one stopped by an exhausted
  * quota, are cached per host for 30 minutes; a timeout or a network error is
@@ -36,8 +36,8 @@ import {
 } from "../site-identity/anysearch";
 import { extractLinks, pageText, type ReadPage } from "../site-identity/evaluate";
 import { officialQueries, type OfficialPage, type OfficialSiteEvidence } from "./brand";
-import { ownerQueries, type EvidenceSearch, type OwnerEvidence } from "./evidence";
-import { chooseAboutPage, chooseOwnerPages } from "./pages";
+import { isOnDomain, ownerQueries, type EvidenceSearch, type OwnerEvidence } from "./evidence";
+import { chooseAboutPage, chooseLendingAppsPage, chooseOwnerPages } from "./pages";
 
 /** No call is started with less time left than this. */
 export const MIN_CALL_MS = 2_000;
@@ -171,8 +171,12 @@ function toOfficialPage(result: ExtractResult): OfficialPage {
 
 /**
  * What an owner's official (RBI-recorded) domain says about `domain`: two
- * searches (see `officialQueries`) with its home page (up to 25 s), then its
- * About page with the time left. At most four AnySearch calls. Not cached.
+ * searches (see `officialQueries`) with its home page (up to 25 s), then, in
+ * parallel with the time left, its About page and its lending-service-
+ * providers / digital-lending-apps page. That page is the one the home page
+ * links to, or, when the home page could not be read or links none, a search
+ * result on the official domain that is such a page. At most five AnySearch
+ * calls. Not cached.
  */
 export async function gatherOfficialEvidence(
   officialDomain: string,
@@ -188,10 +192,22 @@ export async function gatherOfficialEvidence(
     Promise.all(officialQueries(officialDomain, domain).map((query) => search(query, searchMs))),
     extract(homeUrl, callTimeout(deadline, OFFICIAL_HOME_MS)),
   ]);
-  const pages: OfficialPage[] = [toOfficialPage(home)];
-  if (home.ok) {
-    const about = chooseAboutPage(extractLinks(home.content, homeUrl, officialDomain), homeUrl);
-    if (about) pages.push(toOfficialPage(await extract(about.url, callTimeout(deadline, OWNER_CALL_MS))));
-  }
+  const links = home.ok ? extractLinks(home.content, homeUrl, officialDomain) : [];
+  const about = chooseAboutPage(links, homeUrl);
+  const lendingApps =
+    chooseLendingAppsPage(links, homeUrl) ??
+    chooseLendingAppsPage(
+      searches
+        .flatMap((result) => (result.ok ? result.hits : []))
+        .filter((hit) => isOnDomain(hit.url, officialDomain))
+        .map((hit) => ({ url: hit.url, label: hit.title ?? "" })),
+      homeUrl,
+    );
+  const more = [about, lendingApps].filter(
+    (link, i, all): link is NonNullable<typeof link> => link !== null && all.findIndex((other) => other?.url === link.url) === i,
+  );
+  const moreMs = callTimeout(deadline, OWNER_CALL_MS);
+  const read = await Promise.all(more.map((link) => extract(link.url, moreMs)));
+  const pages: OfficialPage[] = [toOfficialPage(home), ...read.map(toOfficialPage)];
   return { officialDomain, searches: searches.map(toEvidenceSearch), pages };
 }
