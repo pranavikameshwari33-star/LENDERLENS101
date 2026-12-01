@@ -33,7 +33,7 @@ import { registryUnavailableResult } from "./unavailable";
 import { bySeverity, type Signal } from "./signals";
 import { INPUT_KIND_LABELS, type ParsedInput } from "./input";
 import { applyWebsiteOwner } from "../website-owner/apply";
-import { resolveWebsiteOwner, type SiteReader } from "../website-owner/resolve";
+import { resolveWebsiteOwner, type OfficialSiteReader, type SiteReader } from "../website-owner/resolve";
 import type { ModelFindings, VerificationResult } from "./types";
 
 export interface EngineOptions {
@@ -45,6 +45,8 @@ export interface EngineOptions {
    * route passes a rate-limited one, tests a fake.
    */
   readonly readSite?: SiteReader;
+  /** Reads the owner's official domain for the brand-site check. Defaults to AnySearch; tests pass a fake. */
+  readonly readOfficialSite?: OfficialSiteReader;
 }
 
 export class VerificationUnavailableError extends Error {
@@ -242,6 +244,7 @@ export async function verify(
   if (isWebsiteInput(input) && result.verdict !== "red" && !identifiedByRbiData(result)) {
     const owner = await resolveWebsiteOwner(input.hostname!, index, {
       readSite: options.readSite,
+      readOfficialSite: options.readOfficialSite,
       skipNetwork: options.skipWebsiteCheck === true,
     });
     const withOwner = applyWebsiteOwner(result, owner);

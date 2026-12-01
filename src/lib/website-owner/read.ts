@@ -13,6 +13,10 @@ import "server-only";
  * answered, and one stopped by an exhausted quota, are cached per host for 30
  * minutes; a timeout or a network error is not, so the next attempt is real.
  *
+ * When the owner found has a different domain on record with the RBI, that
+ * official domain is read too (`gatherOfficialEvidence`, up to three more
+ * calls per official domain, see brand.ts).
+ *
  * The AnySearch client never reads or logs an error body (see anysearch.ts).
  */
 
@@ -23,8 +27,9 @@ import {
   type SearchResult,
 } from "../site-identity/anysearch";
 import { extractLinks, pageText, type ReadPage } from "../site-identity/evaluate";
+import { officialQuery, type OfficialPage, type OfficialSiteEvidence } from "./brand";
 import { ownerQueries, type EvidenceSearch, type OwnerEvidence } from "./evidence";
-import { chooseOwnerPages } from "./pages";
+import { chooseAboutPage, chooseOwnerPages } from "./pages";
 
 const CACHE_TTL_MS = 30 * 60_000;
 const CACHE_MAX_ENTRIES = 200;
@@ -93,4 +98,37 @@ export async function gatherOwnerEvidence(
     cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, evidence });
   }
   return evidence;
+}
+
+// ---------------------------------------------------------------------------
+// The owner's official domain
+// ---------------------------------------------------------------------------
+
+function toOfficialPage(result: ExtractResult): OfficialPage {
+  return result.ok
+    ? { url: result.url, ok: true, title: result.title, content: result.content, failure: null }
+    : { url: result.url, ok: false, title: null, content: "", failure: result.failure };
+}
+
+/**
+ * What an owner's official (RBI-recorded) domain says about `domain`: one
+ * search, "site:<official> <domain>", with its home page, then its About page.
+ * At most three AnySearch calls and two timeouts (about 20 s). Not cached.
+ */
+export async function gatherOfficialEvidence(
+  officialDomain: string,
+  domain: string,
+  options: Omit<GatherOptions, "useCache"> = {},
+): Promise<OfficialSiteEvidence> {
+  const search = options.search ?? ((query: string) => searchWeb(query));
+  const extract = options.extract ?? ((url: string) => extractPage(url));
+  const homeUrl = `https://${officialDomain}/`;
+
+  const [found, home] = await Promise.all([search(officialQuery(officialDomain, domain)), extract(homeUrl)]);
+  const pages: OfficialPage[] = [toOfficialPage(home)];
+  if (home.ok) {
+    const about = chooseAboutPage(extractLinks(home.content, homeUrl, officialDomain), homeUrl);
+    if (about) pages.push(toOfficialPage(await extract(about.url)));
+  }
+  return { officialDomain, search: toEvidenceSearch(found), pages };
 }

@@ -36,3 +36,14 @@ export function chooseOwnerPages(
   }
   return chosen;
 }
+
+/** The one About page a site links to, if any: for reading an official site. */
+export function chooseAboutPage(links: readonly PageLink[], homeUrl: string): PageLink | null {
+  const home = new URL(homeUrl).toString();
+  const about = OWNER_PAGE_CATEGORIES.find(([name]) => name === "about")![1];
+  return (
+    links.find(
+      (link) => link.url !== home && !SKIPPED_FILES.test(link.url) && about.test(`${new URL(link.url).pathname} ${link.label}`),
+    ) ?? null
+  );
+}

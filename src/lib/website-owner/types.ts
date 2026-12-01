@@ -25,8 +25,19 @@ export type WebsiteOwnerOutcome =
   | "domain_match"
   /** The owner found for the site is an RBI-registered company not tied to another domain. LOW RISK. */
   | "owner_found"
-  /** The owner found for the site has a different domain on record with the RBI. HIGH RISK. */
+  /**
+   * The owner found for the site has a different domain on record with the
+   * RBI, and that official domain names or links to this site. LOW RISK.
+   */
+  | "brand_site"
+  /**
+   * The owner found for the site has a different domain on record with the
+   * RBI, and that official domain, read, does not vouch for this site (or warns
+   * about it). HIGH RISK.
+   */
   | "impersonation"
+  /** As above, but the official domain could not be read to check. NOT VERIFIED. */
+  | "brand_unconfirmed"
   /** Several RBI-registered companies could be the owner and none can be singled out. NOT VERIFIED. */
   | "ambiguous"
   /** Nothing about the site names a company LenderLens can read. NOT VERIFIED. */
@@ -76,6 +87,33 @@ export interface OwnerWarningResult {
   readonly word: string;
 }
 
+/** What the owner's RBI-recorded (official) domain says about this site. */
+export interface BrandCheck {
+  /** The domain the RBI records for the owner. */
+  readonly officialDomain: string;
+  /**
+   *  - vouches: it names or links to this site, not as a warning;
+   *  - warns: it names this site only beside a warning (fake, fraud, ...);
+   *  - silent: it was read and does not name this site;
+   *  - unreadable: its home page could not be read, or the search could not run.
+   */
+  readonly result: "vouches" | "warns" | "silent" | "unreadable";
+  readonly vouchedBy: readonly BrandSource[];
+  readonly warnedBy: readonly BrandSource[];
+  /** The official site's home and About pages. */
+  readonly pages: readonly SitePageRead[];
+  /** The search "site:<official domain> <this domain>"; `used` counts results on the official domain. */
+  readonly search: OwnerSearchSummary;
+}
+
+export interface BrandSource {
+  readonly url: string;
+  readonly title: string | null;
+  readonly via: "search" | "page";
+  /** The words around the mention, for the report. */
+  readonly excerpt: string;
+}
+
 export interface WebsiteOwnerFindings {
   readonly hostname: string;
   /** The site's registrable domain. */
@@ -94,6 +132,8 @@ export interface WebsiteOwnerFindings {
   readonly namesFound: readonly string[];
   readonly searches: readonly OwnerSearchSummary[];
   readonly warnings: readonly OwnerWarningResult[];
+  /** The checks of the owner's official domains. Empty unless the owner has a domain other than this one. */
+  readonly brandChecks: readonly BrandCheck[];
   readonly pages: readonly SitePageRead[];
   /** The one sentence that states the finding. */
   readonly statement: string;

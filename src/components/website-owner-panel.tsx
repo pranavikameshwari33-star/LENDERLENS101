@@ -1,7 +1,14 @@
 import { STATUS_WORDS } from "@/lib/site-identity/types";
-import type { WebsiteOwnerFindings } from "@/lib/website-owner/types";
+import type { BrandCheck, WebsiteOwnerFindings } from "@/lib/website-owner/types";
 
 import { Callout, Panel, PanelHeader } from "./ui";
+
+const BRAND_RESULT_WORDS: Record<BrandCheck["result"], (domain: string) => string> = {
+  vouches: (domain) => `names or links to ${domain}.`,
+  warns: (domain) => `names ${domain} only beside a warning.`,
+  silent: (domain) => `was read and does not name or link to ${domain}.`,
+  unreadable: () => "could not be read.",
+};
 
 const linkClass =
   "underline decoration-[var(--border-strong)] underline-offset-2 hover:text-[var(--text-secondary)]";
@@ -54,6 +61,39 @@ export function WebsiteOwnerPanel({ owner }: { owner: WebsiteOwnerFindings }) {
                     {source.title ? `${source.title} — ${source.url}` : source.url}
                   </a>{" "}
                   {source.via === "page" ? "(a page of the site)" : `(search “${source.query}”)`}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {owner.brandChecks.length > 0 ? (
+          <div>
+            <p className="eyebrow">What the company&apos;s RBI-recorded website says</p>
+            <ul className="mt-1.5 space-y-2">
+              {owner.brandChecks.map((check) => (
+                <li key={check.officialDomain} className="text-xs leading-relaxed text-[var(--text-muted)]">
+                  <span className="font-medium text-[var(--text-secondary)]">{check.officialDomain}</span> —{" "}
+                  {BRAND_RESULT_WORDS[check.result](owner.domain)}
+                  {[...check.vouchedBy, ...check.warnedBy].map((source) => (
+                    <span key={source.url} className="mt-1 block break-all">
+                      <a href={source.url} target="_blank" rel="noopener noreferrer nofollow" className={linkClass}>
+                        {source.title ? `${source.title} — ${source.url}` : source.url}
+                      </a>
+                      : “…{source.excerpt}…”
+                    </span>
+                  ))}
+                  <span className="mt-1 block">
+                    Pages read:{" "}
+                    {check.pages
+                      .map((page) => (page.ok ? page.url : `${page.url} (not read)`))
+                      .join(", ")}
+                    . Search “{check.search.query}”:{" "}
+                    {check.search.ok
+                      ? `${check.search.results} results, ${check.search.used} on ${check.officialDomain}`
+                      : `could not run (${check.search.failure ? STATUS_WORDS[check.search.failure] : "unknown reason"})`}
+                    .
+                  </span>
                 </li>
               ))}
             </ul>

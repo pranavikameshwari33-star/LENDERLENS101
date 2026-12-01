@@ -12,9 +12,10 @@ import { isEntityIndexBuilt } from "../src/lib/index/store.ts";
 import { registrableDomain } from "../src/lib/normalize.ts";
 import { searchWeb, type ExtractResult, type SearchResult } from "../src/lib/site-identity/anysearch.ts";
 import { applyWebsiteOwner, otherConcerns } from "../src/lib/website-owner/apply.ts";
+import { mentionsIn } from "../src/lib/website-owner/brand.ts";
 import { classifyHit, isOnDomain, mentionsDomain, ownerQueries, warningWord } from "../src/lib/website-owner/evidence.ts";
 import { chooseOwnerPages } from "../src/lib/website-owner/pages.ts";
-import { gatherOwnerEvidence } from "../src/lib/website-owner/read.ts";
+import { gatherOfficialEvidence, gatherOwnerEvidence } from "../src/lib/website-owner/read.ts";
 import type { WebsiteOwnerFindings } from "../src/lib/website-owner/types.ts";
 import { resolveHeadline } from "../src/lib/verify/headline.ts";
 import { verify } from "../src/lib/verify/engine.ts";
@@ -71,6 +72,7 @@ function fakeAnySearch(fake: FakeAnySearch = {}) {
   return {
     calls,
     readSite: (hostname: string, domain: string) => gatherOwnerEvidence(hostname, domain, { search, extract, useCache: false }),
+    readOfficialSite: (official: string, domain: string) => gatherOfficialEvidence(official, domain, { search, extract }),
   };
 }
 
@@ -79,6 +81,7 @@ async function check(website: string, fake: FakeAnySearch = {}, extra: object = 
   const result = await verify(parseVerificationRequest({ website, ...extra }), {
     skipWebsiteCheck: true,
     readSite: anySearch.readSite,
+    readOfficialSite: anySearch.readOfficialSite,
   });
   return { result, owner: result.websiteOwner!, banner: resolveHeadline(result, null), calls: anySearch.calls };
 }
@@ -301,6 +304,7 @@ describe("rule 4: owner candidates run against the RBI records", { skip: !isEnti
   it('"lendenclub-loans.com" tied to Innofin is HIGH RISK: possible impersonation', async () => {
     const run = await check("lendenclub-loans.com", {
       hits: [{ url: "https://lendenclub-loans.com/", title: "Instant loans", snippet: `Loans by Innofin Solutions Pvt Ltd (CIN ${INNOFIN.cin}).` }],
+      pages: { [home("lendenclub.com")]: "LenDenClub — P2P lending. [Contact](/contact)" },
     });
     assert.equal(run.owner.outcome, "impersonation");
     assert.equal(run.result.verdict, "red");
@@ -312,7 +316,9 @@ describe("rule 4: owner candidates run against the RBI records", { skip: !isEnti
   });
 
   it("a site naming a bank it is not is HIGH RISK: the RBI records the bank's own website", async () => {
-    const run = await check("sbi-instant-loans.in", { pages: { [home("sbi-instant-loans.in")]: "A State Bank of India loan offer" } });
+    const run = await check("sbi-instant-loans.in", {
+      pages: { [home("sbi-instant-loans.in")]: "A State Bank of India loan offer", [home("sbi.bank.in")]: "State Bank of India" },
+    });
     assert.equal(run.owner.outcome, "impersonation");
     assert.match(run.owner.statement, /sbi\.bank\.in/);
   });
@@ -370,6 +376,152 @@ describe("rule 4: owner candidates run against the RBI records", { skip: !isEnti
     const run = await check(SITE, { pages: { [home(SITE)]: `${TWENTIETH.name} — repayments collected by State Bank of India` } });
     assert.equal(run.owner.outcome, "owner_found");
     assert.equal(run.owner.owner?.name, TWENTIETH.name);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. A brand site: does the owner's official domain vouch for it?
+// ---------------------------------------------------------------------------
+
+const KRAZYBEE = { name: "Krazybee Services Limited", cin: "U65100KA2016PLC086990", domain: "krazybee.com" };
+const BRAND = "kreditbee.in";
+const LOOKALIKE = "kreditbee-loans.in";
+/** The site names its operator, whose RBI-recorded domain is krazybee.com. */
+const brandSite = (domain: string) => ({ [home(domain)]: "KreditBee is operated by KrazyBee Services Limited, an NBFC." });
+
+describe("rule 5: a site tied to a company with another RBI-recorded domain", { skip: !isEntityIndexBuilt() }, () => {
+  it("reads the official domain: one search, its home page, then its About page", async () => {
+    const run = await check(BRAND, {
+      pages: { ...brandSite(BRAND), [home(KRAZYBEE.domain)]: "[About us](/about-us) [Careers](/careers)" },
+    });
+    assert.deepEqual(run.calls.slice(-3), [
+      `search: site:${KRAZYBEE.domain} ${BRAND}`,
+      `extract: ${home(KRAZYBEE.domain)}`,
+      `extract: https://${KRAZYBEE.domain}/about-us`,
+    ]);
+  });
+
+  it("the official home page links to the site: LOW RISK, brand site confirmed by the official domain", async () => {
+    const run = await check(BRAND, {
+      pages: {
+        ...brandSite(BRAND),
+        [home(KRAZYBEE.domain)]: "Digital App Name: **KreditBee** Website: [https://www.kreditbee.in](https://www.kreditbee.in)",
+      },
+    });
+    assert.equal(run.owner.outcome, "brand_site");
+    assert.equal(run.owner.owner?.name, KRAZYBEE.name);
+    assert.equal(run.result.verdict, "green");
+    assert.equal(run.banner.short, "LOW RISK");
+    assert.equal(run.banner.line, `Brand site of ${KRAZYBEE.name}, confirmed by ${KRAZYBEE.domain}.`);
+    assert.equal(run.owner.brandChecks[0].result, "vouches");
+    assert.equal(run.owner.brandChecks[0].vouchedBy[0].url, home(KRAZYBEE.domain));
+    assert.ok(run.owner.details.some((line) => line.startsWith("Official page:") && line.includes("www.kreditbee.in")));
+  });
+
+  it("the About page alone, or a search result on the official domain, is enough", async () => {
+    const about = await check(BRAND, {
+      pages: {
+        ...brandSite(BRAND),
+        [home(KRAZYBEE.domain)]: "[About](/about)",
+        [`https://${KRAZYBEE.domain}/about`]: "Our consumer app is available at kreditbee.in.",
+      },
+    });
+    assert.equal(about.owner.outcome, "brand_site");
+
+    const searched = await check(BRAND, {
+      pages: { ...brandSite(BRAND), [home(KRAZYBEE.domain)]: "Welcome" },
+      hits: { [`site:${KRAZYBEE.domain} ${BRAND}`]: [{ url: "https://www.krazybee.com/lsp", title: "LSPs", snippet: "KreditBee (www.kreditbee.in)" }] },
+    });
+    assert.equal(searched.owner.outcome, "brand_site");
+    assert.equal(searched.owner.brandChecks[0].vouchedBy[0].via, "search");
+  });
+
+  it("a search result NOT on the official domain does not vouch (AnySearch ignores site:)", async () => {
+    const run = await check(BRAND, {
+      pages: { ...brandSite(BRAND), [home(KRAZYBEE.domain)]: "Welcome" },
+      hits: { [`site:${KRAZYBEE.domain} ${BRAND}`]: [{ url: "https://www.kreditbee.in/", title: "KreditBee", snippet: "kreditbee.in by krazybee.com" }] },
+    });
+    assert.equal(run.owner.outcome, "impersonation");
+    assert.equal(run.owner.brandChecks[0].search.used, 0);
+  });
+
+  it("the official domain read and silent: HIGH RISK, possible impersonation", async () => {
+    const run = await check(LOOKALIKE, {
+      pages: { ...brandSite(LOOKALIKE), [home(KRAZYBEE.domain)]: "Website: [https://www.kreditbee.in](https://www.kreditbee.in)" },
+    });
+    assert.equal(run.owner.outcome, "impersonation");
+    assert.equal(run.result.verdict, "red");
+    assert.equal(run.banner.short, "HIGH RISK");
+    assert.equal(run.owner.brandChecks[0].result, "silent");
+    assert.ok(run.owner.details.includes(`${KRAZYBEE.domain} was read and does not name or link to ${LOOKALIKE}.`));
+  });
+
+  it("the official domain names the site only beside a warning: HIGH RISK, saying the official site warns", async () => {
+    const run = await check(LOOKALIKE, {
+      pages: {
+        ...brandSite(LOOKALIKE),
+        [home(KRAZYBEE.domain)]: "Beware of fraud. These sites are fake and not affiliated with us: kreditbee-loans.in, kb-cash.in",
+      },
+    });
+    assert.equal(run.owner.outcome, "impersonation");
+    assert.equal(run.owner.brandChecks[0].result, "warns");
+    assert.match(run.owner.statement, /warns about kreditbee-loans\.in\. Possible impersonation\.$/);
+  });
+
+  it("one clean mention vouches even if the official site also warns 'use only kreditbee.in'", async () => {
+    const run = await check(BRAND, {
+      pages: {
+        ...brandSite(BRAND),
+        [home(KRAZYBEE.domain)]:
+          `Our app: [KreditBee](https://www.kreditbee.in).${" ".repeat(300)}Beware of fraud: use only kreditbee.in, never a fake look-alike.`,
+      },
+    });
+    assert.equal(run.owner.outcome, "brand_site");
+  });
+
+  it("the official site cannot be read: NOT VERIFIED, not HIGH RISK", async () => {
+    const run = await check(BRAND, { pages: brandSite(BRAND) });
+    assert.equal(run.owner.outcome, "brand_unconfirmed");
+    assert.equal(run.owner.status, "COMPLETED");
+    assert.equal(run.result.verdict, "gray");
+    assert.equal(run.banner.short, "NOT VERIFIED");
+    assert.match(run.banner.line, /could not read krazybee\.com to check that it vouches for kreditbee\.in/);
+  });
+
+  it("AnySearch failing on the official domain is NOT VERIFIED, with its status", async () => {
+    const run = await check(BRAND, {
+      pages: brandSite(BRAND),
+      searchFailure: { [`site:${KRAZYBEE.domain} ${BRAND}`]: "QUOTA_EXCEEDED" },
+      pageFailure: "QUOTA_EXCEEDED",
+    });
+    assert.equal(run.owner.outcome, "brand_unconfirmed");
+    assert.equal(run.owner.status, "QUOTA_EXCEEDED");
+    assert.equal(run.banner.short, "NOT VERIFIED");
+  });
+
+  it("the official home page read but its search failed, and no vouching found: NOT VERIFIED", async () => {
+    const run = await check(BRAND, {
+      pages: { ...brandSite(BRAND), [home(KRAZYBEE.domain)]: "Welcome" },
+      searchFailure: { [`site:${KRAZYBEE.domain} ${BRAND}`]: "TIMEOUT" },
+    });
+    assert.equal(run.owner.outcome, "brand_unconfirmed");
+    assert.equal(run.owner.status, "TIMEOUT");
+  });
+
+  it("with the network switched off and no reader, nothing is read: NOT VERIFIED", async () => {
+    const anySearch = fakeAnySearch({ pages: brandSite(BRAND) });
+    const result = await verify(parseVerificationRequest({ website: BRAND }), { skipWebsiteCheck: true, readSite: anySearch.readSite });
+    assert.equal(result.websiteOwner?.outcome, "brand_unconfirmed");
+    assert.equal(result.verdict, "gray");
+  });
+
+  it("finds mentions as whole host names, with a warning only when one is near", () => {
+    assert.deepEqual(
+      mentionsIn("see https://www.kreditbee.in/ and notkreditbee.in", "kreditbee.in").map((m) => m.warns),
+      [false],
+    );
+    assert.equal(mentionsIn("kreditbee.in is a scam", "kreditbee.in")[0].warns, true);
+    assert.equal(mentionsIn(`scam${" ".repeat(200)}kreditbee.in`, "kreditbee.in")[0].warns, false);
   });
 });
 

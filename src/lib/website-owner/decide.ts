@@ -49,7 +49,9 @@ import type {
 const VERDICT_FOR: Record<WebsiteOwnerOutcome, WebsiteOwnerFindings["verdict"]> = {
   domain_match: "green",
   owner_found: "green",
+  brand_site: "green",
   impersonation: "red",
+  brand_unconfirmed: "gray",
   ambiguous: "gray",
   no_owner: "gray",
   owner_not_in_rbi: "gray",
@@ -59,11 +61,11 @@ const VERDICT_FOR: Record<WebsiteOwnerOutcome, WebsiteOwnerFindings["verdict"]> 
 /** At most this many sources are written into the reasons; all of them are in `sources`. */
 const SOURCES_IN_DETAILS = 3;
 
-function ownerLine(owner: WebsiteOwnerRecord): string {
+export function ownerLine(owner: WebsiteOwnerRecord): string {
   return owner.cin ? `${owner.name}, ${owner.cin}` : owner.name;
 }
 
-const EMPTY = { sources: [], cins: [], namesFound: [], searches: [], warnings: [], pages: [] } as const;
+const EMPTY = { sources: [], cins: [], namesFound: [], searches: [], warnings: [], brandChecks: [], pages: [] } as const;
 
 /** Rule 1. Null when the domain identifies no single record. */
 export function ownerByDomain(hostname: string, domain: string, lookups: OwnerLookups): WebsiteOwnerFindings | null {
@@ -277,7 +279,7 @@ interface DecideContext extends Pick<WebsiteOwnerFindings, "pages" | "searches" 
   readonly lookups: OwnerLookups;
 }
 
-function describeSource(source: OwnerSource): string {
+export function describeSource(source: OwnerSource): string {
   const label = source.title ? `${source.title} — ${source.url}` : source.url;
   return source.via === "page"
     ? `Source: ${label} (a page of the site itself).`
@@ -328,6 +330,7 @@ function decideFrom(
       namesFound: named.map((record) => record.name),
       searches: context.searches,
       warnings: context.warnings,
+      brandChecks: [],
       pages: context.pages,
       statement,
       details: [
