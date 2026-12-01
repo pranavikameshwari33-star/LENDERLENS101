@@ -58,6 +58,10 @@ export function siteIdentityTrigger(result: VerificationResult): SiteIdentityTri
     return no("The RBI reference data could not be read, so there is no record to compare the website with.");
   }
 
+  if (result.websiteOwner?.outcome === "dla_listed") {
+    return no("RBI's directory of digital lending apps already lists it.");
+  }
+
   if (result.websiteOwner) {
     return no("The website was already read to work out who owns it.");
   }

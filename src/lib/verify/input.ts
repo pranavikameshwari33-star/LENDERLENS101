@@ -100,6 +100,8 @@ export interface ParsedInput {
   readonly email: string | null;
   readonly hostname: string | null;
   readonly websiteUrl: string | null;
+  /** The website exactly as entered, as a full URL with path and query (an app-store link names its app there). */
+  readonly websiteLink?: string | null;
   readonly loanTerms: LoanTermsInput;
   readonly loanTermsProvided: boolean;
   readonly disclosures: Disclosures;
@@ -189,6 +191,17 @@ export function extractHostname(value: string): string | null {
   if (!hadScheme && !BARE_DOMAIN.test(hostPart)) return null;
 
   return host;
+}
+
+/** The website text as a full http(s) URL, path and query kept; null if it is not one. */
+function fullLink(value: string): string | null {
+  const text = cleanText(value);
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 export function websiteUrlFor(hostname: string): string {
@@ -368,6 +381,7 @@ export function parseVerificationRequest(request: VerificationRequest): ParsedIn
     email,
     hostname,
     websiteUrl: hostnameFromWebsite ? websiteUrlFor(hostnameFromWebsite) : null,
+    websiteLink: hostnameFromWebsite ? fullLink(websiteSource) : null,
     loanTerms,
     loanTermsProvided: hasAnyLoanTerm(loanTerms),
     disclosures,

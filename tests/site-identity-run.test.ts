@@ -267,9 +267,10 @@ describe("what the website check may do to a verdict", { skip: !isEntityIndexBui
     // (tests/website-owner.test.ts), so the follow-up check is not repeated.
     const result = await verify(parseVerificationRequest({ website: "quick-loan-offers.in" }), {
       skipWebsiteCheck: true,
-      readSite: async (hostname) => [
-        { url: `https://${hostname}/`, ok: true, title: null, text: `CIN ${UNKNOWN_CIN}`, failure: null },
-      ],
+      readSite: async (hostname) => ({
+        searches: [],
+        pages: [{ url: `https://${hostname}/`, ok: true, title: null, text: `CIN ${UNKNOWN_CIN}`, failure: null }],
+      }),
     });
     assert.ok(result.websiteOwner, "the owner check ran inside the verification");
     assert.equal(siteIdentityTrigger(result).check, false);

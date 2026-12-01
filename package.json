@@ -15,20 +15,22 @@
     "test:all": "npm run test && npm run test:engine",
     "fetch:banks": "tsx scripts/fetch-rbi-banks.ts",
     "build:index": "tsx scripts/build-index.ts",
-    "build:data": "npm run fetch:banks && npm run build:index",
+    "build:data": "npm run fetch:banks && npm run build:index && npm run build:dla",
     "ml:pairs": "tsx scripts/ml/build-pairs.ts",
     "ml:train": "python ml/train.py",
     "ml:all": "npm run ml:pairs && npm run ml:train",
     "demo": "node --conditions=react-server --import tsx scripts/demo-cases.ts",
-    "test:engine": "node --conditions=react-server --import tsx --test \"tests/engine.test.ts\" \"tests/rate-limit.test.ts\" \"tests/site-identity-run.test.ts\" \"tests/website-owner.test.ts\" \"tests/contact-domain.test.ts\" \"tests/registry-unavailable.test.ts\" \"tests/identifier-rule.test.ts\"",
-    "ml:publish": "tsx scripts/publish-model.ts"
+    "test:engine": "node --conditions=react-server --import tsx --test \"tests/engine.test.ts\" \"tests/rate-limit.test.ts\" \"tests/site-identity-run.test.ts\" \"tests/website-owner.test.ts\" \"tests/contact-domain.test.ts\" \"tests/registry-unavailable.test.ts\" \"tests/identifier-rule.test.ts\" \"tests/dla-directory.test.ts\"",
+    "ml:publish": "tsx scripts/publish-model.ts",
+    "build:dla": "tsx scripts/build-dla.ts"
   },
   "dependencies": {
     "next": "16.3.0",
     "postgres": "^4.1.1",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "server-only": "^0.0.1"
+    "server-only": "^0.0.1",
+    "tldts": "^7.6.4"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

@@ -1,7 +1,8 @@
 import "server-only";
 
 /**
- * AnySearch, used for exactly one thing: fetching the text of a page.
+ * AnySearch, used for two things: fetching the text of a page (extract), and,
+ * for a website input, a web search for who owns the site (search, below).
  *
  *   POST https://api.anysearch.com/v1/extract
  *   Authorization: Bearer <ANYSEARCH_API_KEY>
@@ -128,4 +129,109 @@ export async function extractPage(url: string, options: ExtractOptions = {}): Pr
 
   const title = typeof data.title === "string" && data.title.trim().length > 0 ? data.title.trim().slice(0, 200) : null;
   return { ok: true, url, title, content: data.content.slice(0, MAX_CONTENT_CHARS) };
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+/**
+ *   POST https://api.anysearch.com/v1/search
+ *   Authorization: Bearer <ANYSEARCH_API_KEY>
+ *   { "query": "...", "max_results": 1..10, "language": "en" }
+ *   200 -> { code: 0, data: { results: [{ title, url, snippet?, content? }], metadata } }
+ *
+ * Errors as for extract, plus 415 (content type) and 502 (upstream). The same
+ * rule applies: an error body (402 may carry credentials) is never read.
+ */
+export const ANYSEARCH_SEARCH_URL = "https://api.anysearch.com/v1/search";
+
+/** AnySearch's own maximum. */
+export const SEARCH_MAX_RESULTS = 10;
+
+export interface SearchHit {
+  readonly url: string;
+  readonly title: string | null;
+  readonly snippet: string;
+  readonly content: string;
+}
+
+export type SearchResult =
+  | { readonly ok: true; readonly query: string; readonly hits: readonly SearchHit[] }
+  | {
+      readonly ok: false;
+      readonly query: string;
+      readonly failure: ExtractFailure;
+      readonly httpStatus: number | null;
+      readonly requestId: string | null;
+    };
+
+/** A search has no page to fail on: a refused request is LenderLens's own failure. */
+function searchFailureForStatus(status: number): ExtractFailure {
+  const failure = failureForStatus(status);
+  return failure === "EXTRACT_FAILED" ? "REQUEST_FAILED" : failure;
+}
+
+/** Hit text is short (a snippet); anything longer is cut. */
+const MAX_HIT_CHARS = 2_000;
+
+function hitString(value: unknown, max = MAX_HIT_CHARS): string {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+export async function searchWeb(query: string, options: ExtractOptions = {}): Promise<SearchResult> {
+  const key = options.apiKey === undefined ? anySearchKey() : options.apiKey;
+  const failed = (failure: ExtractFailure, httpStatus: number | null = null, requestId: string | null = null) =>
+    ({ ok: false, query, failure, httpStatus, requestId }) as const;
+
+  if (!key) return failed("NOT_CONFIGURED");
+
+  const doFetch = options.fetchImpl ?? fetch;
+  let response: Response;
+  try {
+    response = await doFetch(ANYSEARCH_SEARCH_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ query, max_results: SEARCH_MAX_RESULTS, language: "en" }),
+      signal: AbortSignal.timeout(options.timeoutMs ?? EXTRACT_TIMEOUT_MS),
+      cache: "no-store",
+    });
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "";
+    return failed(name === "TimeoutError" || name === "AbortError" ? "TIMEOUT" : "REQUEST_FAILED");
+  }
+
+  const requestId = response.headers.get("x-request-id");
+  if (!response.ok) {
+    // Discard the body unread: it may hold credentials (402).
+    await response.body?.cancel().catch(() => undefined);
+    return failed(searchFailureForStatus(response.status), response.status, requestId);
+  }
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "";
+    return failed(name === "TimeoutError" || name === "AbortError" ? "TIMEOUT" : "REQUEST_FAILED", response.status, requestId);
+  }
+
+  const envelope = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const data = (typeof envelope.data === "object" && envelope.data !== null ? envelope.data : null) as
+    | Record<string, unknown>
+    | null;
+  if (envelope.code !== 0 || !data || !Array.isArray(data.results)) {
+    return failed("REQUEST_FAILED", response.status, requestId);
+  }
+
+  const hits: SearchHit[] = [];
+  for (const item of data.results.slice(0, SEARCH_MAX_RESULTS)) {
+    if (typeof item !== "object" || item === null) continue;
+    const hit = item as Record<string, unknown>;
+    const url = hitString(hit.url, 2_048);
+    if (!/^https?:\/\//i.test(url)) continue;
+    const title = hitString(hit.title, 200).trim();
+    hits.push({ url, title: title.length > 0 ? title : null, snippet: hitString(hit.snippet), content: hitString(hit.content) });
+  }
+  return { ok: true, query, hits };
 }

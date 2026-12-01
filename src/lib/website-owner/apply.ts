@@ -9,8 +9,9 @@
  *   - a concern from them (a medium, high or critical signal about the
  *     website, the e-mail, the loan terms or what the lender asked for) keeps
  *     a LOW RISK owner finding at CAUTION;
- *   - NOT VERIFIED (the site could not be read) stays NOT VERIFIED, unless
- *     those checks already found cause for caution.
+ *   - NOT VERIFIED (the check could not run, or found no owner in RBI
+ *     records) stays NOT VERIFIED, unless those checks already found cause
+ *     for caution.
  *
  * Pure.
  */
@@ -49,9 +50,18 @@ function actionsFor(owner: WebsiteOwnerFindings, verdict: Verdict): string[] {
   switch (owner.outcome) {
     case "domain_match":
     case "owner_found":
+    case "brand_site":
       return verdict === "green"
         ? [
             "Before paying anything, check that the loan agreement and sanction letter name the same company and CIN.",
+            "Never share an OTP, PIN or password, whoever asks.",
+          ]
+        : ["Resolve the concerns listed below before going further."];
+    case "dla_listed":
+      return verdict === "green"
+        ? [
+            "Before paying anything, check that the loan agreement and sanction letter name one of the lenders listed below.",
+            "Send a complaint only to the lender's official complaint contact listed below, never to a number or address given in a call or chat.",
             "Never share an OTP, PIN or password, whoever asks.",
           ]
         : ["Resolve the concerns listed below before going further."];
@@ -60,12 +70,19 @@ function actionsFor(owner: WebsiteOwnerFindings, verdict: Verdict): string[] {
         `Do not deal with this site. Contact ${owner.owner?.name ?? "the company"} only through ${owner.owner?.domains.join(" or ") ?? "the domain the RBI records"}.`,
         "Report the site at sachet.rbi.org.in or cybercrime.gov.in.",
       ];
+    case "brand_unconfirmed":
+      return [
+        `Check on ${owner.owner?.domains.join(" or ") ?? "the company's own website"} that ${owner.owner?.name ?? "the company"} lists ${owner.domain} as its own.`,
+        "Do not send money or documents until you have.",
+      ];
     case "not_verified":
       return [
         "Run the check again in a few minutes.",
         "If you know the lender's name or CIN, enter it: the RBI lists can then be searched directly.",
       ];
-    default:
+    case "no_owner":
+    case "owner_not_in_rbi":
+    case "ambiguous":
       return [
         "Do not send money or documents until you know which RBI-registered company you are dealing with.",
         "Ask the lender for its CIN and run this check again with it.",
@@ -87,12 +104,22 @@ export function applyWebsiteOwner(result: VerificationResult, owner: WebsiteOwne
 
   const summary =
     owner.verdict === "green"
-      ? capped
-        ? "The company named on this website is in the RBI's records, but other checks found something to be careful about."
-        : "The company that owns this website is in the RBI's records. That is a check on the company, not a guarantee about every offer made in its name."
+      ? owner.outcome === "dla_listed"
+        ? capped
+          ? "This is listed in RBI's directory of digital lending apps, but other checks found something to be careful about."
+          : "This is listed in RBI's directory of digital lending apps, where regulated lenders list the apps and websites they lend through. That is a check on who lends through it, not a guarantee about every offer made on it."
+        : capped
+        ? "The company that owns this website is in the RBI's records, but other checks found something to be careful about."
+        : owner.outcome === "brand_site"
+          ? "This website is a brand of a company in the RBI's records, and that company's own website vouches for it. That is a check on the company, not a guarantee about every offer made in its name."
+          : "The company that owns this website is in the RBI's records. That is a check on the company, not a guarantee about every offer made in its name."
       : owner.verdict === "red"
-        ? "LenderLens could not tie this website to an RBI-registered lender it can trust. Treat it as high risk."
-        : "LenderLens could not read the website, so it could not check who owns it. This is not a finding against the lender.";
+        ? "This website is tied to an RBI-registered company that the RBI records at a different address. Treat it as high risk."
+        : owner.outcome === "not_verified"
+          ? "LenderLens could not run the check of who owns this website. This is not a finding against the lender."
+          : owner.outcome === "brand_unconfirmed"
+            ? "This website is tied to an RBI-registered company that lives at another address, and LenderLens could not read that address to confirm the site is theirs. This is not a finding against the lender."
+          : "LenderLens could not find an owner for this website in the RBI's records. That is not a finding against it, but nothing here shows it is an RBI-registered lender.";
 
   const matrix = result.matrix.map((row) =>
     row.key === "regulatory"
@@ -100,12 +127,20 @@ export function applyWebsiteOwner(result: VerificationResult, owner: WebsiteOwne
           ...row,
           status:
             owner.verdict === "green"
-              ? owner.foundBy === "domain"
+              ? owner.outcome === "dla_listed"
+                ? "Listed in RBI's directory of digital lending apps"
+                : owner.foundBy === "domain"
                 ? "Matched by domain"
-                : "Owner found in RBI records"
+                : owner.outcome === "brand_site"
+                  ? "Brand site, confirmed"
+                  : "Owner found in RBI records"
               : owner.verdict === "red"
-                ? "Owner not verified"
-                : "Not checked",
+                ? "Possible impersonation"
+                : owner.outcome === "not_verified"
+                  ? "Not checked"
+                  : owner.outcome === "brand_unconfirmed"
+                    ? "Brand site not confirmed"
+                  : "Owner not found in RBI records",
           tone: TONE[owner.verdict],
           evidence: statement,
         }
