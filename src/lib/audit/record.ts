@@ -1,7 +1,7 @@
 import "server-only";
 
 /**
- * Write a privacy-conscious record of each verification to Supabase.
+ * Write a privacy-conscious record of each verification to the database.
  *
  * What is stored, and why
  * -----------------------
@@ -27,7 +27,8 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 
-import { getSupabaseAdmin, isSupabaseConfigured } from "../supabase-admin";
+import { getDb, isDatabaseConfigured } from "../db/client";
+import { describeDbError, insertJsonRows } from "../db/sql";
 import type { VerificationResult } from "../verify/types";
 
 /** Same pepper as the rate limiter: a bare SHA-256 of a company name is guessable. */
@@ -37,10 +38,10 @@ function digest(value: string): string {
 }
 
 export async function recordVerification(result: VerificationResult): Promise<void> {
-  if (!isSupabaseConfigured()) return;
+  if (!isDatabaseConfigured()) return;
 
   try {
-    const { error } = await getSupabaseAdmin().from("verification_event").insert({
+    await insertJsonRows(getDb(), "public.verification_event", [{
       verdict: result.verdict,
       regulatory_status: result.regulatory.status,
       company_status: result.company.status,
@@ -51,8 +52,10 @@ export async function recordVerification(result: VerificationResult): Promise<vo
 
       // Identity is reduced to a digest before it reaches the database.
       lender_name_digest: result.query.companyName ? digest(result.query.companyName) : null,
-      matched_entity_id: result.regulatory.primary?.entity.id ?? null,
-      matched_entity_source: result.regulatory.primary?.entity.source ?? null,
+      // For a website input the record is the website's owner, when one was found.
+      matched_entity_id: result.regulatory.primary?.entity.id ?? result.websiteOwner?.owner?.id ?? null,
+      matched_entity_source:
+        result.regulatory.primary?.entity.source ?? result.websiteOwner?.owner?.id.split(":")[0] ?? null,
 
       model_version: result.model.version,
       model_score: result.model.bestScore,
@@ -72,13 +75,8 @@ export async function recordVerification(result: VerificationResult): Promise<vo
       },
 
       duration_ms: result.durationMs,
-    });
-
-    if (error) console.warn("audit write skipped:", error.message);
+    }]);
   } catch (error) {
-    console.warn(
-      "audit write skipped:",
-      error instanceof Error ? error.message : String(error),
-    );
+    console.warn("audit write skipped:", describeDbError(error));
   }
 }

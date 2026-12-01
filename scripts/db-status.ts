@@ -1,19 +1,20 @@
 /**
- * Report the state of the Supabase database: which migrations have landed,
- * whether the service role can actually read each table, how many rows are
- * present, and when the data was last imported.
+ * Report the state of the PostgreSQL database named by DATABASE_URL: which
+ * migrations have landed, whether the connecting user can actually read each
+ * table, how many rows are present, and when the data was last imported.
  *
  *   npm run db:status
  *
- * Supabase's REST endpoint cannot execute DDL, so migrations are applied by
- * hand in the SQL Editor. This script exists so that "did the migration run?"
- * is a question with a one-command answer instead of a guess.
+ * Migrations are applied by hand with psql. This script exists so that "did
+ * the migration run?" is a question with a one-command answer instead of a
+ * guess.
  *
- * It never prints a credential.
+ * It never prints a credential: only host, port, database and user.
  */
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { Sql } from "postgres";
 
-import { requireSupabaseCredentials } from "./lib/script-env.ts";
+import { openScriptDb } from "./lib/script-db.ts";
+import { describeDbError, sqlState } from "../src/lib/db/sql.ts";
 import { DATASETS, REFERENCE_SHEET } from "../src/lib/rbi/dataset.ts";
 
 const MIGRATIONS = [
@@ -49,16 +50,16 @@ interface TableStatus {
 }
 
 async function checkTable(
-  client: SupabaseClient,
+  sql: Sql,
   table: string,
   requiredColumns: readonly string[],
 ): Promise<TableStatus> {
-  const { data, error, count } = await client
-    .from(table)
-    .select("*", { count: "exact" })
-    .limit(1);
-
-  if (error) {
+  let rowCount: number;
+  try {
+    const [row] = await sql<{ n: number }[]>`select count(*)::int as n from ${sql(`public.${table}`)}`;
+    rowCount = row?.n ?? 0;
+  } catch (error) {
+    const code = sqlState(error);
     return {
       table,
       reachable: false,
@@ -66,31 +67,37 @@ async function checkTable(
       missingColumns: requiredColumns,
       datasetAsOf: null,
       problem:
-        error.code === "42501"
-          ? "permission denied — run migration 0002 (it grants access to service_role)"
-          : error.code === "PGRST205"
-            ? "table does not exist — run migration 0001"
-            : `${error.code ?? "error"}: ${error.message}`,
+        code === "42501"
+          ? "permission denied — the DATABASE_URL user cannot read this table"
+          : code === "42P01"
+            ? "table does not exist — apply the migrations in supabase/migrations/"
+            : describeDbError(error),
     };
   }
 
-  const sample = data?.[0];
-  const presentColumns = sample ? new Set(Object.keys(sample)) : null;
-  const missingColumns = presentColumns
-    ? requiredColumns.filter((column) => !presentColumns.has(column))
-    : [];
+  const columns = await sql<{ column_name: string }[]>`
+    select column_name from information_schema.columns
+    where table_schema = 'public' and table_name = ${table}
+  `;
+  const presentColumns = new Set(columns.map((column) => column.column_name));
+  const missingColumns = requiredColumns.filter((column) => !presentColumns.has(column));
 
-  const asOf =
-    sample && typeof sample.dataset_as_of === "string" ? sample.dataset_as_of : null;
+  let datasetAsOf: string | null = null;
+  if (presentColumns.has("dataset_as_of") && rowCount > 0) {
+    const [row] = await sql<{ as_of: string | null }[]>`
+      select dataset_as_of::text as as_of from ${sql(`public.${table}`)} limit 1
+    `;
+    datasetAsOf = row?.as_of ?? null;
+  }
 
   return {
     table,
     reachable: true,
-    rowCount: count ?? 0,
+    rowCount,
     missingColumns,
-    datasetAsOf: asOf,
+    datasetAsOf,
     problem:
-      (count ?? 0) === 0
+      rowCount === 0
         ? "empty — run `npm run import:rbi`"
         : missingColumns.length > 0
           ? "missing columns from migration 0002"
@@ -98,26 +105,27 @@ async function checkTable(
   };
 }
 
-async function checkRpc(client: SupabaseClient, name: string): Promise<string | null> {
-  const { error } = await client.rpc(name, {
-    query_normalized: "ZZZ NONEXISTENT ZZZ",
-    query_core: "ZZZ NONEXISTENT ZZZ",
-    min_similarity: 0.9,
-    max_results: 1,
-  });
-  if (!error) return null;
-  if (error.code === "PGRST202") return "not defined — run migration 0002";
-  return `${error.code ?? "error"}: ${error.message}`;
+async function checkRpc(sql: Sql, name: string): Promise<string | null> {
+  try {
+    await sql`
+      select * from ${sql(`public.${name}`)}(
+        ${"ZZZ NONEXISTENT ZZZ"}::text, ${"ZZZ NONEXISTENT ZZZ"}::text, ${0.9}::real, ${1}::integer
+      )
+    `;
+    return null;
+  } catch (error) {
+    if (sqlState(error) === "42883") return "not defined — run migration 0002";
+    return describeDbError(error);
+  }
 }
 
-async function checkMigrations(client: SupabaseClient): Promise<Set<string>> {
-  const { data, error } = await client.from("schema_migrations").select("version");
-  if (error || !data) return new Set();
-  return new Set(
-    data
-      .map((row) => (typeof row.version === "string" ? row.version : null))
-      .filter((version): version is string => version !== null),
-  );
+async function checkMigrations(sql: Sql): Promise<Set<string>> {
+  try {
+    const rows = await sql<{ version: string }[]>`select version from public.schema_migrations`;
+    return new Set(rows.map((row) => row.version));
+  } catch {
+    return new Set();
+  }
 }
 
 function symbol(ok: boolean): string {
@@ -125,13 +133,27 @@ function symbol(ok: boolean): string {
 }
 
 async function main(): Promise<void> {
-  const { url, serviceRoleKey } = requireSupabaseCredentials();
-  const client = createClient(url, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
+  const client = openScriptDb();
+  try {
+    await report(client);
+  } finally {
+    await client.end();
+  }
+}
+
+async function report(client: Sql): Promise<void> {
+  const [server] = await client<{ db: string; usr: string; host: string | null; port: number | null }[]>`
+    select current_database() as db, current_user as usr,
+           host(inet_server_addr()) as host, inet_server_port() as port
+  `;
+  const extensions = await client<{ extname: string }[]>`select extname from pg_extension order by extname`;
 
   console.log("LenderLens :: database status");
-  console.log(`  project: ${new URL(url).host}`);
+  console.log(
+    `  database: ${server?.db} as ${server?.usr}` +
+      (server?.host ? ` on ${server.host}:${server.port}` : " (local socket)"),
+  );
+  console.log(`  extensions: ${extensions.map((row) => row.extname).join(", ") || "(none)"}`);
   console.log("");
 
   const applied = await checkMigrations(client);
@@ -207,10 +229,9 @@ async function main(): Promise<void> {
   } else {
     console.log("Not ready yet. Next steps:");
     if (applied.size < MIGRATIONS.length || !rpcOk) {
-      console.log("  1. Open the Supabase dashboard -> SQL Editor");
-      console.log("  2. Run supabase/migrations/0001_baseline_schema.sql");
-      console.log("  3. Run supabase/migrations/0002_verification_schema.sql");
-      console.log("  4. Run supabase/migrations/0003_lenderlens_schema.sql");
+      console.log("  1-3. Apply each migration in order with psql, e.g.");
+      console.log('       psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0001_baseline_schema.sql');
+      console.log("       then 0002_verification_schema.sql and 0003_lenderlens_schema.sql");
     }
     if (statuses.some((status) => (status.rowCount ?? 0) === 0)) {
       console.log("  5. Run `npm run import:rbi`  (needs `npm run build:data` first)");

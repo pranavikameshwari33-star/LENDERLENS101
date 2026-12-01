@@ -17,6 +17,7 @@
 import type { EntityStanding, IndexedEntity } from "../index/types";
 import type { RetrievalRoute } from "../index/search";
 import type { DomainAgeResult, SiteCheckResult } from "../website/types";
+import type { WebsiteOwnerFindings } from "../website-owner/types";
 import type { Signal } from "./signals";
 import type { InputKind, LoanTermsInput } from "./input";
 
@@ -30,14 +31,14 @@ export const VERDICT_LABELS: Record<Verdict, string> = {
   green: "Low risk — consistent with RBI records",
   amber: "Caution — inconsistencies found",
   red: "High risk — serious contradictions or risk signals",
-  gray: "Insufficient evidence to reach a conclusion",
+  gray: "Not verified — LenderLens could not establish who this lender is",
 };
 
 export const VERDICT_SHORT: Record<Verdict, string> = {
   green: "LOW RISK",
   amber: "CAUTION",
   red: "HIGH RISK",
-  gray: "INSUFFICIENT EVIDENCE",
+  gray: "NOT VERIFIED",
 };
 
 // ---------------------------------------------------------------------------
@@ -271,6 +272,18 @@ export interface VerificationResult {
 
   /** Non-fatal problems: a check that could not be run, a source unavailable. */
   readonly notices: readonly string[];
+  /**
+   * Set only when the RBI reference data could not be read, in which case no
+   * layer ran and the verdict is GRAY. The honest internal cause, kept
+   * separate from how the headline presents a GRAY to the user.
+   */
+  readonly registryUnavailableReason?: string;
+  /**
+   * For a website input (no company name, no CIN): who owns the site, from the
+   * RBI-recorded domain or from the site's own pages. When present it has
+   * already decided `verdict`; see website-owner/apply.ts.
+   */
+  readonly websiteOwner?: WebsiteOwnerFindings;
   readonly checkedAt: string;
   readonly durationMs: number;
 }

@@ -1,11 +1,14 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 
 import {
   checkRateLimit,
   clientIdentifier,
   rateLimitHeaders,
+  rateLimitScope,
+  SITE_READ_RATE_LIMIT,
   VERIFY_RATE_LIMIT,
 } from "@/lib/security/rate-limit";
+import { readOwnerPages } from "@/lib/website-owner/read";
 import { recordVerification } from "@/lib/audit/record";
 import { verify, VerificationUnavailableError } from "@/lib/verify/engine";
 import {
@@ -22,7 +25,7 @@ import {
  *
  * Runs the full verification pipeline and returns a VerificationResult.
  *
- * Server-only by construction. The Supabase service-role key never leaves this
+ * Server-only by construction. The DATABASE_URL credential never leaves this
  * process, the compiled RBI index is never sent to the browser, and the
  * outbound request to the lender's site is made from here — which is also why
  * the endpoint is rate limited.
@@ -34,6 +37,8 @@ import {
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+/** A website input may read the site through AnySearch: at most ~20 s, plus the checks. */
+export const maxDuration = 60;
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -60,7 +65,7 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
   }
 
-  return handle(body, rateLimitHeaders(decision));
+  return handle(body, rateLimitHeaders(decision), clientIdentifier(request));
 }
 
 /** GET /api/verify?q=... — the same check, convenient for links and testing. */
@@ -84,10 +89,11 @@ export async function GET(request: Request): Promise<Response> {
       skipWebsiteCheck: params.get("skipWebsiteCheck") === "true",
     },
     rateLimitHeaders(decision),
+    clientIdentifier(request),
   );
 }
 
-async function handle(body: unknown, headers: Record<string, string>): Promise<Response> {
+async function handle(body: unknown, headers: Record<string, string>, client: string): Promise<Response> {
   const fields = readRequestFields(body);
 
   let parsed;
@@ -101,10 +107,26 @@ async function handle(body: unknown, headers: Record<string, string>): Promise<R
   }
 
   try {
-    const result = await verify(parsed, { skipWebsiteCheck: fields.skipWebsiteCheck });
+    // For a website input the engine may read the site through AnySearch.
+    // That has its own, tighter allowance; over it, the read is not made and
+    // the result is NOT VERIFIED rather than an error.
+    const result = await verify(parsed, {
+      skipWebsiteCheck: fields.skipWebsiteCheck,
+      readSite: async (hostname) => {
+        const allowance = checkRateLimit(rateLimitScope("site-read", client), SITE_READ_RATE_LIMIT);
+        if (!allowance.allowed) {
+          return [{ url: `https://${hostname}/`, ok: false, title: null, text: "", failure: "RATE_LIMITED" }];
+        }
+        return readOwnerPages(hostname);
+      },
+    });
 
-    // Fire-and-forget: an audit write must never delay or fail a verification.
-    void recordVerification(result);
+    // The audit write runs after the response has been sent, so it never
+    // delays or fails a verification. `after` keeps the function alive until
+    // it finishes; a bare un-awaited promise could be frozen mid-write on a
+    // serverless platform and the row silently lost. recordVerification
+    // swallows its own errors.
+    after(() => recordVerification(result));
 
     return NextResponse.json(result, {
       headers: { ...headers, "Cache-Control": "no-store" },

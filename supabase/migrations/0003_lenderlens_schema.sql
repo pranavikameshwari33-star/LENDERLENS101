@@ -82,7 +82,6 @@ create index if not exists rbi_bank_hostnames_idx on public.rbi_bank using gin (
 create index if not exists rbi_bank_category_idx on public.rbi_bank (category);
 
 alter table public.rbi_bank enable row level security;
-grant all privileges on table public.rbi_bank to service_role;
 
 -- =============================================================================
 -- 2. MODEL REGISTRY
@@ -133,7 +132,6 @@ create unique index if not exists ml_model_single_active
     on public.ml_model (is_active) where is_active;
 
 alter table public.ml_model enable row level security;
-grant all privileges on table public.ml_model to service_role;
 
 -- =============================================================================
 -- 3. VERIFICATION AUDIT
@@ -187,7 +185,6 @@ create index if not exists verification_event_digest_idx
     on public.verification_event (lender_name_digest);
 
 alter table public.verification_event enable row level security;
-grant all privileges on table public.verification_event to service_role;
 
 -- =============================================================================
 -- 4. FUZZY NAME SEARCH FOR BANKS
@@ -236,7 +233,6 @@ begin
 end;
 $fn$;
 
-grant execute on function public.search_rbi_bank_by_name(text, text, real, integer) to service_role;
 
 -- =============================================================================
 -- 5. SCHEMA VERSION MARKER

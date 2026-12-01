@@ -3,8 +3,11 @@ import { describe, it } from "node:test";
 
 import { decide } from "../src/lib/verify/decision.ts";
 import { signal, type Signal } from "../src/lib/verify/signals.ts";
+import type { IndexedEntity } from "../src/lib/index/types.ts";
+import type { RetrievalRoute } from "../src/lib/index/search.ts";
 import type {
   CompanyIdentityFindings,
+  EntityMatch,
   EmailFindings,
   LoanTermsFindings,
   RegulatoryFindings,
@@ -36,6 +39,51 @@ function regulatory(overrides: Partial<RegulatoryFindings> = {}): RegulatoryFind
     signals: [],
     ...overrides,
   };
+}
+
+const EXAMPLE_ENTITY: IndexedEntity = {
+  id: "registered_nbfc:1",
+  source: "registered_nbfc",
+  standing: "registered",
+  name: "Example Finance Limited",
+  nameNormalized: "EXAMPLE FINANCE LIMITED",
+  nameCore: "EXAMPLE FINANCE",
+  alternateNames: [],
+  cin: "U65910MH2000PLC000001",
+  emailDomains: ["example.com"],
+  hostnames: [],
+  clusterKey: "example",
+  attributes: {},
+  provenance: {
+    sourceFile: "fixture.xlsx",
+    sourceSheet: "List of NBFCs",
+    sourceRowNumber: 3,
+    datasetAsOf: "2026-06-30",
+  },
+} as IndexedEntity;
+
+/** The matched RBI record, reached by the given retrieval routes. */
+function primaryVia(
+  routes: readonly RetrievalRoute[],
+  identifiedBy: EntityMatch["identifiedBy"] = null,
+): EntityMatch {
+  return {
+    entity: EXAMPLE_ENTITY,
+    matchProbability: 1,
+    acceptedByModel: true,
+    routes,
+    identifiedBy,
+    confidenceLabel: "fixture",
+  };
+}
+
+/** A verified finding whose record was reached as the routes say. */
+function verifiedVia(
+  routes: readonly RetrievalRoute[],
+  identifiedBy: EntityMatch["identifiedBy"] = null,
+): RegulatoryFindings {
+  const primary = primaryVia(routes, identifiedBy);
+  return regulatory({ status: "verified", primary, registered: [primary], primaryStanding: "registered" });
 }
 
 function company(overrides: Partial<CompanyIdentityFindings> = {}): CompanyIdentityFindings {
@@ -276,7 +324,7 @@ describe("the impersonation case", () => {
 describe("a clean verified lender", () => {
   it("is green", () => {
     const decision = build({
-      regulatory: regulatory({ status: "verified" }),
+      regulatory: verifiedVia(["cin"], "cin"),
       company: company({ status: "match", legalName: "Example Finance Limited" }),
       website: website({ status: "consistent", statusLabel: "Consistent", hostname: "example.com" }),
       email: email({ status: "consistent", statusLabel: "Consistent", domain: "example.com" }),
@@ -295,12 +343,60 @@ describe("a clean verified lender", () => {
 
   it("never claims the lender is safe", () => {
     const decision = build({
-      regulatory: regulatory({ status: "verified" }),
+      regulatory: verifiedVia(["cin"], "cin"),
       company: company({ status: "match", legalName: "Example Finance Limited" }),
       scamSignals: scamSignals({ level: "low", levelLabel: "Low", assessed: true }),
     });
     assert.doesNotMatch(decision.summary, /\bsafe\b|guarantee|approved by the rbi/i);
     assert.match(decision.summary, /not an endorsement/i);
+  });
+});
+
+describe("only an identifier can produce GREEN", () => {
+  const clean = (reg: RegulatoryFindings, extra: Partial<Parameters<typeof build>[0]> = {}) =>
+    build({
+      regulatory: reg,
+      company: company({ status: "match", legalName: "Example Finance Limited" }),
+      scamSignals: scamSignals({ level: "low", levelLabel: "Low", assessed: true }),
+      ...extra,
+    });
+
+  for (const [label, routes, by] of [
+    ["the CIN", ["cin"], "cin"],
+    ["an RBI-listed website", ["official_website"], "official_website"],
+    ["the RBI-recorded contact domain", ["email_domain"], "contact_domain"],
+    // identifiedBy keeps only the first hit; the domain route still identifies it.
+    ["a name AND the RBI-recorded contact domain", ["exact_name", "email_domain"], "exact_name"],
+  ] as const) {
+    it(`GREEN when the record was reached by ${label}`, () => {
+      assert.equal(clean(verifiedVia(routes, by)).verdict, "green");
+    });
+  }
+
+  it("GREEN when the website given sits on the domain the RBI records for this record", () => {
+    const decision = clean(verifiedVia(["exact_name"], "exact_name"), {
+      website: website({ status: "consistent", statusLabel: "Consistent", hostname: "example.com", matchesRegisteredEmailDomain: true }),
+    });
+    assert.equal(decision.verdict, "green");
+  });
+
+  for (const [label, routes, by] of [
+    ["an exact name", ["exact_name"], "exact_name"],
+    ["a former name", ["alternate_name"], "former_name"],
+    ["a model / similarity match", ["blocking"], null],
+  ] as const) {
+    it(`capped at AMBER when the record was reached only by ${label}`, () => {
+      const decision = clean(verifiedVia(routes, by));
+      assert.equal(decision.verdict, "amber");
+      assert.match(decision.headline, /by name only/);
+      assert.ok(decision.reasons.some((reason) => /impersonator/.test(reason)));
+      assert.ok(decision.recommendedActions.some((action) => /CIN/.test(action)));
+    });
+  }
+
+  it("never lifts a worse verdict: a cancelled record by name stays RED", () => {
+    const decision = clean(regulatory({ status: "cancelled", primary: primaryVia(["exact_name"], "exact_name") }));
+    assert.equal(decision.verdict, "red");
   });
 });
 

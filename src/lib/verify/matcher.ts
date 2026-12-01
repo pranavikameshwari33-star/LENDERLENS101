@@ -64,12 +64,6 @@ export interface MatchOutcome {
 
 /** How many candidates the model scores per request. */
 const CANDIDATE_LIMIT = 60;
-/**
- * Candidates below this are not shown at all. Well under the model's decision
- * threshold, so a near-miss is still visible to a user who wants to see what
- * was considered and rejected.
- */
-const DISPLAY_FLOOR = 0.05;
 const MAX_MATCHES_RETURNED = 12;
 
 export function resolveEntities(input: MatchInput, index: EntityIndex = loadEntityIndex()): MatchOutcome {
@@ -171,7 +165,6 @@ export function resolveEntities(input: MatchInput, index: EntityIndex = loadEnti
   const threshold = model?.threshold ?? 0.9;
 
   const matches: EntityMatch[] = [];
-  let bestBelowFloor: EntityMatch | null = null;
   let scored = 0;
 
   for (const entity of pool.values()) {
@@ -202,20 +195,15 @@ export function resolveEntities(input: MatchInput, index: EntityIndex = loadEnti
       confidenceLabel: confidenceLabelFor(identifiedBy, probability),
     };
 
-    if (!identifiedBy && effective < DISPLAY_FLOOR) {
-      if (!bestBelowFloor || match.matchProbability > bestBelowFloor.matchProbability) {
-        bestBelowFloor = match;
-      }
-      continue;
-    }
+    // Only established matches leave the matcher: an identifier hit, or a
+    // candidate the model (or, without it, the similarity fallback) accepted.
+    // A rejected near-miss is never returned — a list of companies that merely
+    // resemble the name typed reads as a finding, and in the hands of someone
+    // checking a lender it is one: "LenderLens found Bajaj Housing Finance".
+    if (!match.acceptedByModel) continue;
 
     matches.push(match);
   }
-
-  // When nothing clears the display floor, keep the single best candidate so the
-  // interface can still report what the model looked at and rejected. "We
-  // considered X and scored it 4%" is more useful to a reader than silence.
-  if (matches.length === 0 && bestBelowFloor) matches.push(bestBelowFloor);
 
   matches.sort(rankMatches);
 

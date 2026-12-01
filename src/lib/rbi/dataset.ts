@@ -18,7 +18,7 @@ export type DatasetKey = (typeof DATASET_KEYS)[number];
 
 export interface DatasetDescriptor {
   readonly key: DatasetKey;
-  /** The Supabase table the sheet is imported into. */
+  /** The PostgreSQL table the sheet is imported into. */
   readonly table: string;
   /** File name as it appears in `data/`. */
   readonly fileName: string;

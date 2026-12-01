@@ -1,7 +1,7 @@
 /**
  * Text normalisation shared by the RBI importer and the verification APIs.
  *
- * This module has NO dependencies on Next.js, Supabase or the filesystem so
+ * This module has NO dependencies on Next.js, the database or the filesystem so
  * that the import script and the request path apply byte-identical rules. If
  * these two ever diverged, exact-match lookups would silently start missing.
  */
@@ -276,6 +276,26 @@ export const MAIL_PROVIDERS: readonly string[] = [
   "protonmail.com",
   "proton.me",
   "zoho.com",
+  // Further public mailbox and ISP domains that appear in the RBI workbooks.
+  "ymail.com",
+  "rocketmail.com",
+  "mail.com",
+  "gmx.com",
+  "live.in",
+  "msn.com",
+  "outlook.in",
+  "hotmail.co.in",
+  "yahoo.co.uk",
+  "me.com",
+  "yandex.com",
+  "indiatimes.com",
+  "sify.com",
+  "vsnl.com",
+  "vsnl.net",
+  "bsnl.in",
+  "dataone.in",
+  "eth.net",
+  "airtelmail.in",
 ];
 
 /** True when a domain is a public mailbox provider rather than a company's own. */
@@ -331,14 +351,32 @@ export function domainLabel(hostname: string | null): string | null {
   const parts = hostname.split(".").filter((part) => part.length > 0);
   if (parts.length < 2) return null;
 
-  const twoPartSuffixes = new Set([
-    "co.in", "net.in", "org.in", "gen.in", "firm.in", "ind.in", "co.uk",
-    "org.uk", "com.au", "co.jp", "com.sg", "co.za", "com.br",
-  ]);
-
   const lastTwo = parts.slice(-2).join(".");
-  const index = twoPartSuffixes.has(lastTwo) ? parts.length - 3 : parts.length - 2;
+  const index = TWO_PART_SUFFIXES.has(lastTwo) ? parts.length - 3 : parts.length - 2;
   return index >= 0 ? parts[index] : null;
+}
+
+/** Public suffixes of two labels that matter here. Not the full public suffix list. */
+const TWO_PART_SUFFIXES: ReadonlySet<string> = new Set([
+  "co.in", "net.in", "org.in", "gen.in", "firm.in", "ind.in", "ac.in", "edu.in", "res.in",
+  "gov.in", "nic.in",
+  // The RBI-mandated namespaces for banks and NBFCs: sbi.bank.in is SBI's own domain.
+  "bank.in", "fin.in",
+  "co.uk", "org.uk", "com.au", "co.jp", "com.sg", "co.za", "com.br",
+]);
+
+/**
+ * The registrable domain: lower case, no "www.", and only the labels that a
+ * company actually registers ("loans.example.co.in" -> "example.co.in").
+ * Null for anything that is not a hostname.
+ */
+export function registrableDomain(value: unknown): string | null {
+  const host = normalizeHostname(value);
+  if (!host) return null;
+  const parts = host.split(".");
+  const lastTwo = parts.slice(-2).join(".");
+  const keep = TWO_PART_SUFFIXES.has(lastTwo) ? 3 : 2;
+  return parts.length <= keep ? host : parts.slice(-keep).join(".");
 }
 
 /**

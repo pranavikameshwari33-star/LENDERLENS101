@@ -327,7 +327,7 @@ at every threshold, with the shipped one marked.
 | --- | --- |
 | **Service-role key** | Server-only, guarded by the `server-only` package so importing it from a client component is a build error. It never reaches the browser. |
 | **SSRF** | The website check resolves the hostname first and refuses any private, loopback, link-local, CGNAT or multicast address — `http://169.254.169.254/` included. One request, 6 s timeout, 512 KB cap, no crawling, no redirect chasing to private space. |
-| **Rate limiting** | `/api/verify` 20/min, `/api/search` 60/min, keyed on `SHA-256(pepper ‖ client identifier)` truncated to 128 bits. |
+| **Rate limiting** | `/api/verify` 20/min, `/api/search` 60/min, `/api/site-identity` 6/min, keyed on `SHA-256(pepper ‖ client identifier)` truncated to 128 bits. |
 | **No raw IP is ever stored** | Not in memory beyond the hash, not in logs, not in the database. The pepper is a server-side secret without which the hash of a v4 address would be trivially reversible by enumeration. |
 | **Audit privacy** | `verification_event` records layer verdicts, signal ids, model score and duration. No IP, no e-mail, no website, no loan amounts, no free text. The lender's name is stored only as a peppered digest. |
 | **RLS** | Enabled on every table with no policies. Every read goes through the service role, server-side; the anon key can read nothing. |
@@ -340,16 +340,21 @@ polite request to one home page, and nothing that could be used to defeat a frau
 
 ---
 
-## Supabase
+## Database (PostgreSQL)
 
-The existing project and schema are **preserved and extended**. Migrations 0001 and 0002 are
-unchanged; 0003 is purely additive.
+The durable store is a plain PostgreSQL database named by `DATABASE_URL` (the project previously
+used Supabase; the Supabase client and keys have been removed). The server and the scripts reach
+it with parameterised SQL through [postgres.js](https://github.com/porsager/postgres). The
+migrations still live in `supabase/migrations/`.
 
 | Migration | What it does |
 | --- | --- |
 | `0001_baseline_schema.sql` | *(unchanged)* The four RBI reference tables, trigram indexes, RLS. |
-| `0002_verification_schema.sql` | *(unchanged)* Service-role grants, provenance and matching columns, idempotency keys, the fuzzy-search RPCs, import bookkeeping. |
+| `0002_verification_schema.sql` | *(unchanged)* Service-role grants, provenance and matching columns, idempotency keys, the fuzzy-search functions, import bookkeeping. |
 | `0003_lenderlens_schema.sql` | **new** `rbi_bank`, `ml_model`, `verification_event`, and `search_rbi_bank_by_name`. |
+
+> The `service_role` grants in 0002 and 0003 are left over from Supabase and fail on a plain
+> PostgreSQL server, which has no such role.
 
 ### Why the runtime reads a file rather than the database
 
@@ -362,14 +367,14 @@ Two reasons, both about correctness:
    trip to `pg_trgm` cannot supply the same candidate set to the feature extractor at training
    time.
 
-Supabase remains the durable store for the RBI corpus, the model registry and the audit log. It is
+PostgreSQL remains the durable store for the RBI corpus, the model registry and the audit log. It is
 not on a request's critical path, which is why a verification still works when it is unreachable —
 `/api/health` reports that honestly rather than failing the page.
 
-> **Current state of this project's Supabase instance:** the database is reachable but **empty** —
-> no migration has been applied to it. Apply 0001, 0002 and 0003 in the SQL Editor and then run
-> `npm run import:rbi` and `npm run ml:publish`. `npm run db:status` reports exactly what is
-> outstanding. The application works fully without this step.
+> **Current state of the local database:** reachable but **empty** — no migration has been
+> applied to it. Apply 0001, 0002 and 0003 with psql and then run `npm run import:rbi` and
+> `npm run ml:publish`. `npm run db:status` reports exactly what is outstanding. The application
+> works fully without this step.
 
 ---
 
@@ -406,12 +411,14 @@ npm run demo           # the six demonstration cases, end to end
 npm run demo -- --live # …including live website checks
 ```
 
-### Optional: Supabase
+### Optional: PostgreSQL
 
 ```bash
-# Apply supabase/migrations/000{1,2,3}_*.sql in the SQL Editor, then:
+# Set DATABASE_URL in .env.local, then apply the migrations in order:
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/0001_baseline_schema.sql
+#   …then 0002_verification_schema.sql and 0003_lenderlens_schema.sql
 npm run db:status      # what is applied, what is missing
-npm run import:rbi     # workbooks + bank snapshot → Supabase
+npm run import:rbi     # workbooks + bank snapshot → PostgreSQL
 npm run ml:publish     # model metadata + metrics → ml_model
 ```
 
@@ -423,10 +430,10 @@ Copy `.env.example` to `.env.local`. Nothing in `.env.example` is a real secret.
 
 | Variable | Required | Used by | Notes |
 | --- | --- | --- | --- |
-| `NEXT_PUBLIC_SUPABASE_URL` | optional | server | Only for the durable store, the model registry and the audit log. Verification works without it. |
-| `SUPABASE_SERVICE_ROLE_KEY` | optional | **server only** | Bypasses RLS. Never expose it. `server-only` makes a client import a build error. |
+| `DATABASE_URL` | optional | **server only** | `postgres://user[:password]@host:5432/db`. Only for the durable store, the model registry and the audit log. Verification works without it. With no password in the URL, `PGPASSWORD` is used. `server-only` makes a client import a build error. **Never commit the password.** |
 | `RATE_LIMIT_PEPPER` | recommended | server | ≥16 chars. Without it a random per-process value is used and `/api/health` says so. Also peppers the lender-name digest in the audit log. **Never commit it.** |
 | `WHOIS_API_KEY` | optional | server | Enables the domain-age signal. Absent, the signal reports itself unavailable and everything else is unaffected. |
+| `ANYSEARCH_API_KEY` | optional | **server only** | Lets LenderLens read a lender's website through AnySearch (`POST /v1/extract`), with no AI model. **Website input** (no name or CIN): when the domain is not an RBI-recorded e-mail domain, the home page and up to four About / Privacy / Terms / Contact / Grievance pages are read, and the CINs and exact registered names on them decide the owner. Without the key, or when the read fails, the result is NOT VERIFIED. **Name or CIN input**: up to three pages are compared with the matched record; this can confirm a match or lower GREEN, never raise a verdict. No `NEXT_PUBLIC_` variant. **Never commit it.** |
 | `WHOIS_API_PROVIDER` | optional | server | Defaults to `whoisxmlapi`. |
 
 ---
@@ -438,7 +445,7 @@ Standard Next.js. The compiled index and model artifacts are read from disk at r
 a serverless build and every verification fails **on the deployed site only**, which is the worst
 place to find out.
 
-Set the environment variables above, keep `SUPABASE_SERVICE_ROLE_KEY` and `RATE_LIMIT_PEPPER`
+Set the environment variables above, keep `DATABASE_URL` and `RATE_LIMIT_PEPPER`
 server-side, and check `/api/health` after deploying.
 
 ---
@@ -505,6 +512,13 @@ Stated plainly, because a risk tool that overstates itself is a risk in its own 
    coordinate across replicas, and it says so rather than pretending otherwise.
 10. **LenderLens is not affiliated with the Reserve Bank of India,** gives no financial advice, and
     cannot certify that any lender is safe.
+11. **A website input can only catch impersonation of a lender that has a domain on file.** For a
+    website with no name or CIN, LenderLens names the site's owner from its own pages and
+    checks that the RBI records no other domain for it. 5,742 of the 8,561 registered NBFCs gave
+    the RBI only a free-mail address. A site that copies the name and CIN of one of those comes
+    out LOW RISK, because nothing in the RBI data says where that company lives on the web.
+12. **Banks are recorded under their new `.bank.in` domains.** A bank site still served from its
+    old domain, if it names the bank, is reported as a possible impersonation.
 
 ---
 
@@ -527,7 +541,7 @@ ml/
 scripts/
   fetch-rbi-banks.ts                  RBI Banks-in-India → snapshot
   build-index.ts                      workbooks + snapshot → entity index
-  import-rbi.ts                       the same rows → Supabase
+  import-rbi.ts                       the same rows → PostgreSQL
   publish-model.ts                    metrics → ml_model
   db-status.ts                        what is applied, what is missing
   demo-cases.ts                       the six demonstration cases
@@ -549,13 +563,13 @@ src/lib/
     decision.ts                       the deterministic verdict engine
     engine.ts                         orchestration
   security/rate-limit.ts              peppered, privacy-preserving throttling
-  audit/record.ts                     privacy-conscious Supabase audit write
+  audit/record.ts                     privacy-conscious audit write (PostgreSQL)
 
 src/app/
   page.tsx                            home + the check
   technical/                          model, metrics, cost analysis
   record/[id]/                        one RBI record, permanently linkable
-  api/verify · api/search · api/model · api/health
+  api/verify · api/search · api/site-identity · api/model · api/health
 ```
 
 ---

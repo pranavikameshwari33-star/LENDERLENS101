@@ -4,11 +4,11 @@
  *   npm run build:index
  *
  * Reads the two workbooks and the Banks-in-India snapshot through exactly the
- * same parsers the Supabase importer uses, flattens every record into the one
+ * same parsers the database importer uses, flattens every record into the one
  * `IndexedEntity` shape, and writes `data/index/entity-index.json`.
  *
- * Why an on-disk index at all, when there is a Supabase project?
- * -------------------------------------------------------------
+ * Why an on-disk index at all, when there is a PostgreSQL database?
+ * -----------------------------------------------------------------
  * Two reasons, both about correctness rather than convenience.
  *
  *  1. The ML training pairs and the live verification path must see byte-identical
@@ -18,7 +18,7 @@
  *     index over ~15,000 names. A per-query round trip to pg_trgm cannot supply
  *     the same candidate set to the feature extractor at training time.
  *
- * Supabase remains the durable store, the model registry and the audit log —
+ * PostgreSQL remains the durable store, the model registry and the audit log —
  * see supabase/migrations/. It is not on the critical path of a verification,
  * which is why a verification still works when it is unreachable.
  */

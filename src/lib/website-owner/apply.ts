@@ -1,0 +1,127 @@
+/**
+ * Fold the website-owner finding into a verification result.
+ *
+ * For a website input the RBI lists cannot be searched until the owner is
+ * known, so the owner finding takes the place of the regulatory answer. The
+ * other checks still count, and can only make the result worse:
+ *
+ *   - a result the other checks already made HIGH RISK is never passed here;
+ *   - a concern from them (a medium, high or critical signal about the
+ *     website, the e-mail, the loan terms or what the lender asked for) keeps
+ *     a LOW RISK owner finding at CAUTION;
+ *   - NOT VERIFIED (the site could not be read) stays NOT VERIFIED, unless
+ *     those checks already found cause for caution.
+ *
+ * Pure.
+ */
+
+import type { Signal } from "../verify/signals";
+import {
+  VERDICT_LABELS,
+  VERDICT_SHORT,
+  type Verdict,
+  type VerificationMatrixRow,
+  type VerificationResult,
+} from "../verify/types";
+import type { WebsiteOwnerFindings } from "./types";
+
+const CONCERN = new Set(["critical", "high", "medium"]);
+const OWNER_CATEGORIES = new Set(["regulatory", "company_identity"]);
+
+/** Concerns from the checks the owner finding does not replace. */
+export function otherConcerns(signals: readonly Signal[]): Signal[] {
+  return signals.filter((signal) => CONCERN.has(signal.severity) && !OWNER_CATEGORIES.has(signal.category));
+}
+
+function combine(owner: WebsiteOwnerFindings["verdict"], concerns: readonly Signal[]): Verdict {
+  if (owner === "red") return "red";
+  if (concerns.length > 0) return "amber";
+  return owner;
+}
+
+const TONE: Record<WebsiteOwnerFindings["verdict"], VerificationMatrixRow["tone"]> = {
+  green: "positive",
+  red: "negative",
+  gray: "neutral",
+};
+
+function actionsFor(owner: WebsiteOwnerFindings, verdict: Verdict): string[] {
+  switch (owner.outcome) {
+    case "domain_match":
+    case "owner_found":
+      return verdict === "green"
+        ? [
+            "Before paying anything, check that the loan agreement and sanction letter name the same company and CIN.",
+            "Never share an OTP, PIN or password, whoever asks.",
+          ]
+        : ["Resolve the concerns listed below before going further."];
+    case "impersonation":
+      return [
+        `Do not deal with this site. Contact ${owner.owner?.name ?? "the company"} only through ${owner.owner?.domains.join(" or ") ?? "the domain the RBI records"}.`,
+        "Report the site at sachet.rbi.org.in or cybercrime.gov.in.",
+      ];
+    case "not_verified":
+      return [
+        "Run the check again in a few minutes.",
+        "If you know the lender's name or CIN, enter it: the RBI lists can then be searched directly.",
+      ];
+    default:
+      return [
+        "Do not send money or documents until you know which RBI-registered company you are dealing with.",
+        "Ask the lender for its CIN and run this check again with it.",
+      ];
+  }
+}
+
+export function applyWebsiteOwner(result: VerificationResult, owner: WebsiteOwnerFindings): VerificationResult {
+  const concerns = otherConcerns(result.signals);
+  const verdict = combine(owner.verdict, concerns);
+
+  const statement = owner.statement.replace(/\.$/, "");
+  const capped = verdict === "amber" && owner.verdict === "green";
+  // The statement is the headline; the reasons are what supports it.
+  const reasons = [
+    ...owner.details,
+    ...(verdict === "amber" ? concerns.map((signal) => `${signal.title}. ${signal.explanation}`) : []),
+  ];
+
+  const summary =
+    owner.verdict === "green"
+      ? capped
+        ? "The company named on this website is in the RBI's records, but other checks found something to be careful about."
+        : "The company that owns this website is in the RBI's records. That is a check on the company, not a guarantee about every offer made in its name."
+      : owner.verdict === "red"
+        ? "LenderLens could not tie this website to an RBI-registered lender it can trust. Treat it as high risk."
+        : "LenderLens could not read the website, so it could not check who owns it. This is not a finding against the lender.";
+
+  const matrix = result.matrix.map((row) =>
+    row.key === "regulatory"
+      ? {
+          ...row,
+          status:
+            owner.verdict === "green"
+              ? owner.foundBy === "domain"
+                ? "Matched by domain"
+                : "Owner found in RBI records"
+              : owner.verdict === "red"
+                ? "Owner not verified"
+                : "Not checked",
+          tone: TONE[owner.verdict],
+          evidence: statement,
+        }
+      : row,
+  );
+
+  return {
+    ...result,
+    verdict,
+    verdictLabel: VERDICT_LABELS[verdict],
+    verdictShort: VERDICT_SHORT[verdict],
+    headline: statement,
+    summary,
+    reasons,
+    recommendedActions: actionsFor(owner, verdict),
+    matrix,
+    websiteOwner: owner,
+  };
+}
