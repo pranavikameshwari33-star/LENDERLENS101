@@ -15,6 +15,7 @@
  * Client-safe: no server import.
  */
 
+import type { DirectoryMatch } from "../dla/types";
 import type { SiteIdentityFailure, SiteIdentityStatus, SitePageRead } from "../site-identity/types";
 
 /** How the owner check ran. SKIPPED: the website check was turned off for this request. */
@@ -23,6 +24,11 @@ export type WebsiteOwnerStatus = SiteIdentityStatus | "SKIPPED";
 export type WebsiteOwnerOutcome =
   /** The site's domain is the RBI-recorded e-mail domain of one record. LOW RISK. */
   | "domain_match"
+  /**
+   * The site (or app) is in RBI's directory of digital lending apps, as an app
+   * of at least one lender still in the RBI's lists. LOW RISK.
+   */
+  | "dla_listed"
   /** The owner found for the site is an RBI-registered company not tied to another domain. LOW RISK. */
   | "owner_found"
   /**
@@ -124,7 +130,9 @@ export interface WebsiteOwnerFindings {
   /** The verdict this finding alone supports. */
   readonly verdict: "green" | "red" | "gray";
   readonly owner: WebsiteOwnerRecord | null;
-  readonly foundBy: "domain" | "cin" | "name" | null;
+  readonly foundBy: "domain" | "directory" | "cin" | "name" | null;
+  /** What RBI's directory of digital lending apps lists for this site or app. Set only for "dla_listed". */
+  readonly directory?: DirectoryMatch;
   /** The search results and pages that named the owner. Empty unless an owner was found by CIN or name. */
   readonly sources: readonly OwnerSource[];
   /** Every CIN in the evidence used, with the RBI record carrying it, if any. */

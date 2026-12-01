@@ -57,6 +57,14 @@ function actionsFor(owner: WebsiteOwnerFindings, verdict: Verdict): string[] {
             "Never share an OTP, PIN or password, whoever asks.",
           ]
         : ["Resolve the concerns listed below before going further."];
+    case "dla_listed":
+      return verdict === "green"
+        ? [
+            "Before paying anything, check that the loan agreement and sanction letter name one of the lenders listed below.",
+            "Send a complaint only to the lender's official complaint contact listed below, never to a number or address given in a call or chat.",
+            "Never share an OTP, PIN or password, whoever asks.",
+          ]
+        : ["Resolve the concerns listed below before going further."];
     case "impersonation":
       return [
         `Do not deal with this site. Contact ${owner.owner?.name ?? "the company"} only through ${owner.owner?.domains.join(" or ") ?? "the domain the RBI records"}.`,
@@ -96,7 +104,11 @@ export function applyWebsiteOwner(result: VerificationResult, owner: WebsiteOwne
 
   const summary =
     owner.verdict === "green"
-      ? capped
+      ? owner.outcome === "dla_listed"
+        ? capped
+          ? "This is listed in RBI's directory of digital lending apps, but other checks found something to be careful about."
+          : "This is listed in RBI's directory of digital lending apps, where regulated lenders list the apps and websites they lend through. That is a check on who lends through it, not a guarantee about every offer made on it."
+        : capped
         ? "The company that owns this website is in the RBI's records, but other checks found something to be careful about."
         : owner.outcome === "brand_site"
           ? "This website is a brand of a company in the RBI's records, and that company's own website vouches for it. That is a check on the company, not a guarantee about every offer made in its name."
@@ -115,7 +127,9 @@ export function applyWebsiteOwner(result: VerificationResult, owner: WebsiteOwne
           ...row,
           status:
             owner.verdict === "green"
-              ? owner.foundBy === "domain"
+              ? owner.outcome === "dla_listed"
+                ? "Listed in RBI's directory of digital lending apps"
+                : owner.foundBy === "domain"
                 ? "Matched by domain"
                 : owner.outcome === "brand_site"
                   ? "Brand site, confirmed"

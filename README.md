@@ -138,6 +138,45 @@ rather than a hunch.
 The parser refuses to write a snapshot if it finds fewer than 120 banks or 100 websites, so a
 change to the RBI page fails loudly instead of quietly producing an empty dataset.
 
+### 4. Digital lending apps — `data/Digital Lending App.xlsx`
+
+RBI's directory of "DLAs deployed by Regulated Entities" (rbi.org.in → Citizen's Corner),
+exported by hand as an Excel file and compiled by `npm run build:dla` into
+`data/index/dla-directory.json`. It is a separate file from the entity index, so the records the
+model was trained on are not touched. The export of 2026-12-01 has 3,131 rows: 491 lenders
+(NBFCs, banks, housing finance companies), 1,249 apps, 746 websites.
+
+**The directory gives no "as on" date.** The day it was exported (the workbook's creation date,
+in India) is recorded as its source date and shown with every match. **Re-export it every few
+months** (Citizen's Corner → Digital Lending Apps, download as Excel, replace the file, run
+`npm run build:dla`), because lenders add and drop apps all the time.
+
+Imported: lender, lender type and website, app name, app owner (self-owned or the lending service
+provider), where it is available, the link, and the grievance redressal officer's **e-mail**, which
+is shown as the lender's official complaint contact. **Not imported:** the grievance officer's
+name, telephone and mobile number.
+
+For a website input, the directory is checked **before any AnySearch call**. A match is LOW RISK:
+"*&lt;site&gt;*: listed in RBI's directory of digital lending apps as an app of *&lt;lenders&gt;*"
+(three lenders named, then "and N other lenders"; every lender, its RBI record and its complaint
+e-mail are in the report). LenderLens says the site is *listed*, never that the RBI approved,
+verified or endorsed it. How a site is matched:
+
+- **Main domain, by the Public Suffix List including its private section** (`tldts`):
+  `apply.lender.co.in` matches a listing on `www.lender.co.in`. A site on a shared host from the
+  private section (`vercel.app`, `web.app`, `github.io`, `netlify.app`, `wixsite.com`,
+  `blogspot.com`…) matches **only on its full hostname**.
+- **Link shorteners and page builders are never matched**: `bit.ly`, `linktr.ee`,
+  `sites.google.com`, `forms.gle`, deep-link redirectors (`onelink.me`, `app.link`, `page.link`)
+  and similar (`src/lib/dla/links.ts`).
+- **App stores are matched on the app, never on the store.** A Play Store or App Store link is
+  looked up by its package name or App Store id. A host counts as a store when a listed link on it
+  names an app, or when every row linking to it says "app store" for at least two different apps.
+  A store's links never match as a website, and another site on the same main domain
+  (`pay.google.com` beside `play.google.com`) matches only on its full hostname.
+- **Lenders whose registration is cancelled do not count.** If every lender listing a site is on
+  the cancelled list, the directory gives no LOW RISK and the usual check runs.
+
 ---
 
 ## Architecture
@@ -384,7 +423,7 @@ not on a request's critical path, which is why a verification still works when i
 npm install
 
 # 1. Compile the RBI sources into the runtime entity index (~1 min)
-npm run build:data          # fetch:banks + build:index
+npm run build:data          # fetch:banks + build:index + build:dla
 
 # 2. Build the training pairs and train the model (~9 min)
 pip install numpy scikit-learn
@@ -394,8 +433,8 @@ npm run ml:all              # ml:pairs + ml:train
 npm run dev                 # http://localhost:3000
 ```
 
-`data/*.XLSX` are git-ignored (large binaries, only needed at build time). The derived
-`data/rbi_banks.json`, `data/index/entity-index.json` and `ml/artifacts/*` **are** committed,
+`data/*.XLSX` and `data/*.xlsx` are git-ignored (large binaries, only needed at build time). The derived
+`data/rbi_banks.json`, `data/index/entity-index.json`, `data/index/dla-directory.json` and `ml/artifacts/*` **are** committed,
 because they are what the application reads at runtime.
 
 ### Checks
@@ -433,7 +472,7 @@ Copy `.env.example` to `.env.local`. Nothing in `.env.example` is a real secret.
 | `DATABASE_URL` | optional | **server only** | `postgres://user[:password]@host:5432/db`. Only for the durable store, the model registry and the audit log. Verification works without it. With no password in the URL, `PGPASSWORD` is used. `server-only` makes a client import a build error. **Never commit the password.** |
 | `RATE_LIMIT_PEPPER` | recommended | server | ≥16 chars. Without it a random per-process value is used and `/api/health` says so. Also peppers the lender-name digest in the audit log. **Never commit it.** |
 | `WHOIS_API_KEY` | optional | server | Enables the domain-age signal. Absent, the signal reports itself unavailable and everything else is unaffected. |
-| `ANYSEARCH_API_KEY` | optional | **server only** | Lets LenderLens search the web and read a lender's website through AnySearch (`POST /v1/search`, `POST /v1/extract`), with no AI model. **Website input** (no name or CIN): when the domain is not an RBI-recorded e-mail domain, three searches ("who owns &lt;domain&gt;", "&lt;domain&gt; company", "&lt;domain&gt; operated by") are run and the home page and up to four About / Privacy / Terms / Contact pages are read; the CINs and exact registered names in results about the domain (on it, or mentioning it, and not warning about it) decide the owner. A bank counts only where the site presents itself as that bank (its name in the site's page title, or "operated by / owned by" the bank), never as a payments, escrow, UPI or NACH partner. Owner in RBI records → LOW RISK; owner with a different domain on record → that official domain is read (home page with up to 25 s, About, and two searches whose results on the official domain also count when the home page cannot be read): it names or links to the site → LOW RISK, brand site; it does not → HIGH RISK (possible impersonation); it cannot be read → NOT VERIFIED. No owner, or not in RBI records → NOT VERIFIED. Without the key, or when AnySearch fails, the result is NOT VERIFIED. A completed finding is kept for 24 hours in the memory of the server instance that made it (never in the database), so a repeat check of the same site reuses it and makes no AnySearch call. At most 16 AnySearch calls per check, all within 55 s of the start of the request (the route allows 60 s); the site's own calls are cut short when needed to leave the official read its time. **Name or CIN input**: up to three pages are compared with the matched record; this can confirm a match or lower GREEN, never raise a verdict. No `NEXT_PUBLIC_` variant. **Never commit it.** |
+| `ANYSEARCH_API_KEY` | optional | **server only** | Lets LenderLens search the web and read a lender's website through AnySearch (`POST /v1/search`, `POST /v1/extract`), with no AI model. **Website input** (no name or CIN): when the domain is not an RBI-recorded e-mail domain and is not listed in RBI's directory of digital lending apps (both checked first, with no AnySearch call), three searches ("who owns &lt;domain&gt;", "&lt;domain&gt; company", "&lt;domain&gt; operated by") are run and the home page and up to four About / Privacy / Terms / Contact pages are read; the CINs and exact registered names in results about the domain (on it, or mentioning it, and not warning about it) decide the owner. A bank counts only where the site presents itself as that bank (its name in the site's page title, or "operated by / owned by" the bank), never as a payments, escrow, UPI or NACH partner. Owner in RBI records → LOW RISK; owner with a different domain on record → that official domain is read (home page with up to 25 s, About, and two searches whose results on the official domain also count when the home page cannot be read): it names or links to the site → LOW RISK, brand site; it does not → HIGH RISK (possible impersonation); it cannot be read → NOT VERIFIED. No owner, or not in RBI records → NOT VERIFIED. Without the key, or when AnySearch fails, the result is NOT VERIFIED. A completed finding is kept for 24 hours in the memory of the server instance that made it (never in the database), so a repeat check of the same site reuses it and makes no AnySearch call. At most 16 AnySearch calls per check, all within 55 s of the start of the request (the route allows 60 s); the site's own calls are cut short when needed to leave the official read its time. **Name or CIN input**: up to three pages are compared with the matched record; this can confirm a match or lower GREEN, never raise a verdict. No `NEXT_PUBLIC_` variant. **Never commit it.** |
 | `WHOIS_API_PROVIDER` | optional | server | Defaults to `whoisxmlapi`. |
 
 ---
@@ -529,6 +568,13 @@ Stated plainly, because a risk tool that overstates itself is a risk in its own 
     domain's home and About pages (and searches it). If they name or link to the site, it is a
     confirmed brand site (kreditbee.in, confirmed by krazybee.com). If the official site does not
     mention it, it stays HIGH RISK; if the official site cannot be read, NOT VERIFIED.
+14. **The digital-lending-app directory is what lenders report, as of the day it was exported.**
+    It is only as current as the last export (re-export it every few months), and an app a lender
+    stopped using may still be listed until then. A listing says which regulated lenders lend
+    through a site or app; it is not a guarantee about any offer made on it. 27 of its 491 lender
+    names match no RBI record's current or former name exactly (mostly co-operative banks and
+    spelling variants); those lenders are shown as the directory names them. The complaint e-mail
+    is the one the directory gives for that lender and app, which is often the app's own address.
 
 ---
 
@@ -538,8 +584,10 @@ Stated plainly, because a risk tool that overstates itself is a risk in its own 
 data/
   List_registered_with_the_RBI.XLSX   RBI NBFC + ARC workbook (git-ignored)
   List_cancelled_by_the_RBI.XLSX      RBI cancellation workbook (git-ignored)
+  Digital Lending App.xlsx            RBI directory of digital lending apps (git-ignored)
   rbi_banks.json                      Banks-in-India snapshot, with fetch date
   index/entity-index.json             the compiled runtime index
+  index/dla-directory.json            the compiled digital-lending-app directory
 
 ml/
   train.py                            training, evaluation, threshold, export
@@ -551,6 +599,7 @@ ml/
 scripts/
   fetch-rbi-banks.ts                  RBI Banks-in-India → snapshot
   build-index.ts                      workbooks + snapshot → entity index
+  build-dla.ts                        digital-lending-app directory → dla-directory.json
   import-rbi.ts                       the same rows → PostgreSQL
   publish-model.ts                    metrics → ml_model
   db-status.ts                        what is applied, what is missing

@@ -91,6 +91,9 @@ async function check(website: string, fake: FakeAnySearch = {}, extra: object = 
     skipWebsiteCheck: true,
     readSite: anySearch.readSite,
     readOfficialSite: anySearch.readOfficialSite,
+    // These tests are about the AnySearch rules, on real lenders' domains that
+    // RBI's DLA directory also lists; the directory has its own tests (dla-directory.test.ts).
+    dlaDirectory: null,
   });
   return { result, owner: result.websiteOwner!, banner: resolveHeadline(result, null), calls: anySearch.calls };
 }
@@ -523,7 +526,7 @@ describe("rule 5: a site tied to a company with another RBI-recorded domain", { 
 
   it("with the network switched off and no reader, nothing is read: NOT VERIFIED", async () => {
     const anySearch = fakeAnySearch({ pages: brandSite(BRAND) });
-    const result = await verify(parseVerificationRequest({ website: BRAND }), { skipWebsiteCheck: true, readSite: anySearch.readSite });
+    const result = await verify(parseVerificationRequest({ website: BRAND }), { skipWebsiteCheck: true, readSite: anySearch.readSite, dlaDirectory: null });
     assert.equal(result.websiteOwner?.outcome, "brand_unconfirmed");
     assert.equal(result.verdict, "gray");
   });
@@ -729,6 +732,7 @@ describe("the 24-hour owner cache", { skip: !isEntityIndexBuilt() }, () => {
       readSite: anySearch.readSite,
       readOfficialSite: anySearch.readOfficialSite,
       cacheWebsiteOwner: true,
+      dlaDirectory: null,
     });
     return { owner: result.websiteOwner!, calls: anySearch.calls, banner: resolveHeadline(result, null) };
   };

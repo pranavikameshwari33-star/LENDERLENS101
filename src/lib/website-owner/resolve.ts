@@ -3,19 +3,23 @@ import "server-only";
 /**
  * Resolve the owner of a website, for a website input.
  *
- * The domain is tried first, from the RBI data alone. Only when that settles
- * nothing is AnySearch asked (through `readSite`: three searches and the
+ * The domain is tried first, from the RBI data alone, then RBI's directory of
+ * digital lending apps (directory.ts; for an app-store link, the app is looked
+ * up and nothing else). Only when neither settles anything is AnySearch asked (through `readSite`: three searches and the
  * site's own pages, see read.ts). When the owner found has another domain on
  * record, that official domain is read to see whether it vouches for this site
  * (through `readOfficialSite`, see brand.ts). A completed finding is kept for
  * 24 hours (cache.ts), so the same site gives the same answer.
  */
 
+import { directoryLookupsFor, loadDlaDirectory, type DirectoryLookups } from "../dla/directory";
+import { appKey } from "../dla/links";
 import type { EntityIndex } from "../index/store";
 import { registrableDomain } from "../normalize";
 import { confirmBrand, MAX_OFFICIAL_DOMAINS, type OfficialSiteEvidence } from "./brand";
 import { cachedOwner, rememberOwner } from "./cache";
 import { decideOwner, ownerByDomain, ownerNotVerified } from "./decide";
+import { ownerByDirectory } from "./directory";
 import type { OwnerEvidence } from "./evidence";
 import { ownerLookupsFor } from "./lookups";
 import { gatherOfficialEvidence, gatherOwnerEvidence } from "./read";
@@ -42,6 +46,30 @@ export interface ResolveOwnerOptions {
    * readers are injected.
    */
   readonly useCache?: boolean;
+  /**
+   * The full link entered (with path and query), when it is an app-store
+   * page: the app it identifies is what is looked up in the directory.
+   */
+  readonly link?: string | null;
+  /**
+   * RBI's directory of digital lending apps. Defaults to the compiled
+   * data/index/dla-directory.json; null skips the directory check.
+   */
+  readonly directory?: DirectoryLookups | null;
+}
+
+function appOfLink(link: string | null): string | null {
+  if (!link) return null;
+  try {
+    return appKey(new URL(link));
+  } catch {
+    return null;
+  }
+}
+
+function defaultDirectory(index: EntityIndex): DirectoryLookups | null {
+  const file = loadDlaDirectory();
+  return file ? directoryLookupsFor(index, file) : null;
 }
 
 export async function resolveWebsiteOwner(
@@ -51,9 +79,18 @@ export async function resolveWebsiteOwner(
 ): Promise<WebsiteOwnerFindings> {
   const domain = registrableDomain(hostname) ?? hostname;
   const lookups = ownerLookupsFor(index);
+  const directory = options.directory === undefined ? defaultDirectory(index) : options.directory;
+  const onStore = directory?.isStoreHost(hostname) ?? false;
+  const app = onStore ? appOfLink(options.link ?? null) : null;
 
-  const byDomain = ownerByDomain(hostname, domain, lookups);
+  // Both checks below read only local RBI data: no AnySearch call is made
+  // before them. On an app store the store's own domain says nothing about
+  // the app, so only the app is looked up.
+  const byDomain = onStore ? null : ownerByDomain(hostname, domain, lookups);
   if (byDomain) return { ...byDomain, checkedAt: new Date().toISOString() };
+
+  const byDirectory = ownerByDirectory(hostname, domain, app, directory);
+  if (byDirectory) return { ...byDirectory, checkedAt: new Date().toISOString() };
 
   const useCache = options.useCache ?? (options.readSite === undefined && options.readOfficialSite === undefined);
   if (useCache) {

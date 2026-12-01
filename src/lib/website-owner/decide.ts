@@ -50,6 +50,7 @@ import type {
 
 const VERDICT_FOR: Record<WebsiteOwnerOutcome, WebsiteOwnerFindings["verdict"]> = {
   domain_match: "green",
+  dla_listed: "green",
   owner_found: "green",
   brand_site: "green",
   impersonation: "red",

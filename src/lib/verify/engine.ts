@@ -32,6 +32,7 @@ import { resolveEntities } from "./matcher";
 import { registryUnavailableResult } from "./unavailable";
 import { bySeverity, type Signal } from "./signals";
 import { INPUT_KIND_LABELS, type ParsedInput } from "./input";
+import type { DirectoryLookups } from "../dla/directory";
 import { applyWebsiteOwner } from "../website-owner/apply";
 import { resolveWebsiteOwner, type OfficialSiteReader, type SiteReader } from "../website-owner/resolve";
 import type { ModelFindings, VerificationResult } from "./types";
@@ -52,6 +53,11 @@ export interface EngineOptions {
    * (website-owner/cache.ts). Defaults to on unless a reader is injected.
    */
   readonly cacheWebsiteOwner?: boolean;
+  /**
+   * RBI's directory of digital lending apps, checked before any AnySearch
+   * call. Defaults to data/index/dla-directory.json; null skips it.
+   */
+  readonly dlaDirectory?: DirectoryLookups | null;
 }
 
 /** From the start of a verification, the time by which every AnySearch call for a website input is done. */
@@ -254,6 +260,8 @@ export async function verify(
       readSite: options.readSite,
       readOfficialSite: options.readOfficialSite,
       useCache: options.cacheWebsiteOwner,
+      link: input.websiteLink ?? null,
+      directory: options.dlaDirectory,
       // The route allows 60 s; AnySearch must be done well inside that.
       deadline: startedAt + WEBSITE_OWNER_BUDGET_MS,
       skipNetwork: options.skipWebsiteCheck === true,

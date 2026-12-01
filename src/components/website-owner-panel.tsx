@@ -1,4 +1,5 @@
 import { STATUS_WORDS } from "@/lib/site-identity/types";
+import type { DirectoryMatch } from "@/lib/dla/types";
 import type { BrandCheck, WebsiteOwnerFindings } from "@/lib/website-owner/types";
 
 import { Callout, Panel, PanelHeader } from "./ui";
@@ -23,7 +24,9 @@ export function WebsiteOwnerPanel({ owner }: { owner: WebsiteOwnerFindings }) {
   const read = owner.pages.filter((page) => page.ok).length;
   const searched = owner.searches.filter((search) => search.ok).length;
   const hint =
-    owner.foundBy === "domain"
+    owner.foundBy === "directory"
+      ? `Found in RBI's directory of digital lending apps; nothing was searched.`
+      : owner.foundBy === "domain"
       ? `Matched from the RBI's records alone; nothing was searched.`
       : owner.searches.length > 0 || owner.pages.length > 0
         ? `LenderLens ran ${searched === 1 ? "1 web search" : `${searched} web searches`} for who owns ${owner.domain}, ` +
@@ -33,7 +36,11 @@ export function WebsiteOwnerPanel({ owner }: { owner: WebsiteOwnerFindings }) {
 
   return (
     <Panel className="overflow-hidden">
-      <PanelHeader eyebrow="This website" title="Who owns it" hint={hint} />
+      <PanelHeader
+        eyebrow={owner.directory?.matchedBy === "app" ? "This app" : "This website"}
+        title={owner.directory ? "Who lends through it" : "Who owns it"}
+        hint={hint}
+      />
       <div className="space-y-3 px-5 py-4">
         {tone ? (
           <Callout tone={tone}>{owner.statement}</Callout>
@@ -50,6 +57,8 @@ export function WebsiteOwnerPanel({ owner }: { owner: WebsiteOwnerFindings }) {
             ))}
           </ul>
         ) : null}
+
+        {owner.directory ? <DirectoryLenders directory={owner.directory} /> : null}
 
         {owner.sources.length > 0 ? (
           <div>
@@ -199,5 +208,66 @@ export function WebsiteOwnerPanel({ owner }: { owner: WebsiteOwnerFindings }) {
         ) : null}
       </div>
     </Panel>
+  );
+}
+
+const STANDING_WORDS: Record<string, string> = {
+  registered: "registered with the RBI",
+  bank: "in the RBI's list of banks",
+  cancelled: "registration cancelled by the RBI",
+  cancellation_record: "in the RBI's cancellation record",
+};
+
+/**
+ * The lenders RBI's directory of digital lending apps lists for this site or
+ * app, each with its RBI record (when its name matches one exactly) and its
+ * official complaint contact. Only what the directory and the RBI's lists say.
+ */
+function DirectoryLenders({ directory }: { directory: DirectoryMatch }) {
+  return (
+    <div>
+      <p className="eyebrow">
+        Lenders listing it in RBI&apos;s directory ({directory.lenders.length})
+      </p>
+      <ul className="mt-1.5 space-y-2.5">
+        {directory.lenders.map((lender) => (
+          <li key={lender.record?.id ?? lender.name} className="text-[0.8125rem] leading-relaxed">
+            <span className="font-medium text-[var(--text-primary)]">{lender.name}</span>
+            <span className="text-[var(--text-muted)]">
+              {" "}
+              — {lender.lenderType || "Lender"}
+              {lender.record
+                ? `, ${STANDING_WORDS[lender.record.standing] ?? lender.record.standing}${lender.record.cin ? `, CIN ${lender.record.cin}` : ""}`
+                : ", name not matched to an RBI record"}
+            </span>
+            {lender.complaintEmails.length > 0 ? (
+              <span className="block text-xs text-[var(--text-secondary)]">
+                Official complaint contact:{" "}
+                {lender.complaintEmails.map((email, i) => (
+                  <span key={email}>
+                    {i > 0 ? ", " : ""}
+                    <a href={`mailto:${email}`} className={linkClass}>
+                      {email}
+                    </a>
+                  </span>
+                ))}
+              </span>
+            ) : null}
+            <span className="block break-all text-xs text-[var(--text-muted)]">
+              Listed as: {[...new Set(lender.apps.map((entry) => entry.app))].join(", ")}
+              {(() => {
+                const owners = [...new Set(lender.apps.map((entry) => entry.appOwner))].filter(
+                  (name) => name && !/^self[\s-]*owned/i.test(name),
+                );
+                return owners.length > 0 ? ` (run by ${owners.join(", ")})` : "";
+              })()}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-xs text-[var(--text-muted)]">
+        Source: {directory.source.label}, exported from rbi.org.in on {directory.source.asOf}.
+      </p>
+    </div>
   );
 }
